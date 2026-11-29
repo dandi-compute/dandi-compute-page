@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.7.0";
+const APP_VERSION = "1.8.0";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -294,6 +294,9 @@ function matchesResolvedOrRawValue(filterValue, resolvedValue, rawValue) {
     return resolvedValue === filterValue || rawValue === filterValue;
 }
 
+// A failure category rather than a step: the step's last attempt ran out of memory.
+const OUT_OF_MEMORY_FAILURE_STEP = "out-of-memory";
+
 function classifyFailedTaskStep(taskName = "") {
     const normalized = String(taskName).toLowerCase();
     if (/dispatch/.test(normalized)) return "job-dispatch";
@@ -308,8 +311,9 @@ function isFailedStatus(status) {
 
 function runFailureStep(run) {
     if (!isFailedStatus(run.status)) return null;
-    const failedTasks = (run.tasks ?? []).filter((task) => isFailedStatus(task.status));
+    const failedTasks = (run.tasks ?? []).filter((task) => isFailedStatus(task.status) && !task.retried);
     if (failedTasks.length === 0) return "other";
+    if (failedTasks.some((task) => task.outOfMemory)) return OUT_OF_MEMORY_FAILURE_STEP;
 
     const failedSteps = failedTasks.map((task) => classifyFailedTaskStep(task.name));
     if (failedSteps.includes("pre-processing")) return "pre-processing";
@@ -369,6 +373,7 @@ function buildInitialRun(run) {
         ...run,
         status: deriveFlagStatus(run),
         failureStep: run.stateFailureStep ?? null,
+        memoryRetriedSteps: 0,
         statusProvisional: !run.stateStatus && !!(run.hasOutput && run.hasLogs),
         tasks: [],
         generatedBy: [],
@@ -470,7 +475,12 @@ function narrowUrl(params, view = _viewMode) {
 
 const FILTER_VALUE_COLLATOR = new Intl.Collator();
 const uniqueSortedValues = (items) => [...new Set(items.filter(Boolean))].sort(FILTER_VALUE_COLLATOR.compare);
-const FAILURE_STEP_FILTER_OPTIONS = ["exclude-job-dispatch", "pre-processing", "post-processing"];
+const FAILURE_STEP_FILTER_OPTIONS = [
+    "exclude-job-dispatch",
+    "pre-processing",
+    "post-processing",
+    OUT_OF_MEMORY_FAILURE_STEP,
+];
 const STATUS_LABELS = {
     success: "Successful",
     failed: "Failed",
@@ -1507,8 +1517,13 @@ function pipelineTagClass(name) {
 // The tags on a job card, reading "key | value" like the tags on the
 // CodyCBakerPhD/website record cards. Each links to the current search with its
 // term toggled (so it applies in place, or opens in a new tab on a modified
-// click). For now there is one, naming the job's pipeline.
+// click). One names the job's pipeline, and one marks steps that ran out of memory.
 function renderRunTags(run) {
+    const tags = [renderPipelineTag(run), renderMemoryTag(run)].join("");
+    return tags;
+}
+
+function renderPipelineTag(run) {
     if (!run.pipelineName) return "";
     const name = pipelineDisplayName(run.pipelineName);
     const filter = parseFilter();
@@ -1517,6 +1532,25 @@ function renderRunTags(run) {
     if (!active) params.pipeline = name;
     const title = active ? `Stop filtering by pipeline:${name}` : `Show only ${name} jobs`;
     return `<a class="run-tag run-tag-pipeline ${pipelineTagClass(name)}${active ? " run-tag-active" : ""}" href="${e(narrowUrl(params))}" title="${e(title)}"><span class="run-tag-key">pipeline</span><span class="run-tag-value">${e(name)}</span></a>`;
+}
+
+// A failed job whose last attempt at a step ran out of memory links to the
+// others like it. A job that got there on retries just counts them.
+function renderMemoryTag(run) {
+    if (isFailedStatus(run.status) && run.failureStep === OUT_OF_MEMORY_FAILURE_STEP) {
+        const filter = parseFilter();
+        const active = filter.failureStep === OUT_OF_MEMORY_FAILURE_STEP;
+        const params = filterNarrowParams(filter, ["failureStep"]);
+        if (!active) params.failureStep = OUT_OF_MEMORY_FAILURE_STEP;
+        const title = active
+            ? `Stop filtering by failure:${OUT_OF_MEMORY_FAILURE_STEP}`
+            : "Show only jobs whose last attempt at a step ran out of memory";
+        return `<a class="run-tag run-tag-memory${active ? " run-tag-active" : ""}" href="${e(narrowUrl(params))}" title="${e(title)}"><span class="run-tag-key">failure</span><span class="run-tag-value">out of memory</span></a>`;
+    }
+    const retriedSteps = run.memoryRetriedSteps ?? 0;
+    if (retriedSteps === 0) return "";
+    const label = `${retriedSteps} ${retriedSteps === 1 ? "step" : "steps"} retried`;
+    return `<span class="run-tag run-tag-memory run-tag-static" title="Steps that ran out of memory and were retried with more"><span class="run-tag-key">memory</span><span class="run-tag-value">${e(label)}</span></span>`;
 }
 
 function setPageCopy(title, subtitleHtml) {
@@ -2418,17 +2452,91 @@ function sortRuns(runs, sortMode = _sortMode, sortDirection = _sortDirection) {
 }
 
 /* ─── Trace parsing ─────────────────────────────────────────── */
+// CACHED steps were done by an earlier run that this one resumed.
+const TRACE_DONE_STATUSES = new Set(["COMPLETED", "CACHED"]);
+const TRACE_FINAL_STATUSES = new Set([...TRACE_DONE_STATUSES, "FAILED", "ABORTED"]);
+// dandi-compute-core retries a step that ran out of memory with more memory:
+// one the kernel killed (137), or one whose pool worker was killed (exit 1,
+// BrokenProcessPool). A last attempt exiting 1 can't be told apart from any
+// other error, so only 137 marks a step that never got enough memory.
+const MEMORY_RETRY_EXIT_CODES = new Set(["137", "1"]);
+const OUT_OF_MEMORY_EXIT_CODE = "137";
+// Trace durations are rounded to the second (or tenth of one).
+const RETRY_SUBMIT_TOLERANCE_MS = 1000;
+const NEXTFLOW_DURATION_UNIT_MS = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000, ms: 1 };
+
+function parseNextflowDurationMs(text) {
+    const parts = [...String(text ?? "").matchAll(/(\d+(?:\.\d+)?)(ms|d|h|m|s)\b/g)];
+    if (parts.length === 0) return null;
+    const totalMs = parts.reduce(
+        (total, [, value, unit]) => total + Number(value) * NEXTFLOW_DURATION_UNIT_MS[unit],
+        0
+    );
+    return totalMs;
+}
+
+// Submit times carry no zone, but every row of a trace shares one, so they
+// compare fine as local times.
+function parseTraceTimeMs(text) {
+    const ms = Date.parse(String(text ?? "").replace(" ", "T"));
+    return Number.isFinite(ms) ? ms : null;
+}
+
+const parseTraceInteger = (text) => (/^\d+$/.test(String(text ?? "")) ? Number(text) : null);
+
+// Parallel instances of a step (one per probe, say) share its name and are
+// submitted together, while a retry can only be submitted once the failed
+// attempt has ended. So a later row with the same name retries a failed one
+// when it is that attempt's successor (if the trace records attempts) or was
+// submitted after it ended (if it records times), and otherwise by order alone.
+function isRetryOf(candidate, failed) {
+    if (candidate.name !== failed.name || candidate.taskId <= failed.taskId) return false;
+    if (candidate.attempt !== null && failed.attempt !== null) return candidate.attempt === failed.attempt + 1;
+    const failedDurationMs = parseNextflowDurationMs(failed.duration);
+    if (candidate.submitMs === null || failed.submitMs === null || failedDurationMs === null) return true;
+    return candidate.submitMs >= failed.submitMs + failedDurationMs - RETRY_SUBMIT_TOLERANCE_MS;
+}
+
+// Marks each failed attempt that a later one retried (`retried`), and each
+// attempt that failed for lack of memory (`outOfMemory`).
+function settleTraceAttempts(rows) {
+    const ordered = [...rows].sort((a, b) => a.taskId - b.taskId);
+    const retries = new Set();
+    for (const row of ordered) {
+        if (row.status !== "FAILED") continue;
+        const retry = ordered.find((candidate) => !retries.has(candidate) && isRetryOf(candidate, row));
+        row.retried = !!retry;
+        row.outOfMemory =
+            row.exit === OUT_OF_MEMORY_EXIT_CODE ||
+            (MEMORY_RETRY_EXIT_CODES.has(row.exit) && (row.retried || row.retryAfterMemory));
+        if (retry) {
+            retries.add(retry);
+            retry.retryAfterMemory = row.outOfMemory;
+        }
+    }
+}
+
+// Each step is settled by its last attempt. A run fails when a step's last
+// attempt failed (or was aborted), and is still running while a step has no
+// final row.
 function parseTrace(text) {
-    if (!text) return { status: "unknown", tasks: [] };
+    const empty = { status: "unknown", tasks: [], memoryRetriedSteps: 0 };
+    if (!text) return empty;
     const lines = text.trim().split("\n").filter(Boolean);
-    if (lines.length < 2) return { status: "unknown", tasks: [] };
+    if (lines.length < 2) return empty;
 
     const headers = lines[0].split("\t");
     const idx = (h) => headers.indexOf(h);
 
-    const tasks = lines.slice(1).map((line) => {
+    const rows = lines.slice(1).map((line, i) => {
         const cols = line.split("\t");
         return {
+            taskId: parseTraceInteger(cols[idx("task_id")]) ?? i + 1,
+            attempt: parseTraceInteger(cols[idx("attempt")]),
+            submitMs: parseTraceTimeMs(cols[idx("submit")]),
+            retried: false,
+            outOfMemory: false,
+            retryAfterMemory: false,
             name: cols[idx("name")] ?? "",
             status: cols[idx("status")] ?? "",
             exit: cols[idx("exit")] ?? "",
@@ -2437,11 +2545,24 @@ function parseTrace(text) {
             nativeId: cols[idx("native_id")] ?? "",
         };
     });
+    settleTraceAttempts(rows);
 
-    const anyFailed = tasks.some((t) => t.status === "FAILED");
-    const allCompleted = tasks.every((t) => t.status === "COMPLETED");
-    const status = anyFailed ? "failed" : allCompleted ? "success" : "running";
-    return { status, tasks };
+    const tasks = rows.map(({ name, status, exit, duration, realtime, nativeId, retried, outOfMemory }) => ({
+        name,
+        status,
+        exit,
+        duration,
+        realtime,
+        nativeId,
+        retried,
+        outOfMemory,
+    }));
+    const lastAttempts = tasks.filter((t) => !t.retried);
+    const anyFailed = lastAttempts.some((t) => t.status === "FAILED" || t.status === "ABORTED");
+    const anyUnsettled = lastAttempts.some((t) => !TRACE_FINAL_STATUSES.has(t.status));
+    const status = anyFailed ? "failed" : anyUnsettled ? "running" : "success";
+    const memoryRetriedSteps = new Set(tasks.filter((t) => t.retried && t.outOfMemory).map((t) => t.name)).size;
+    return { status, tasks, memoryRetriedSteps };
 }
 
 /* ─── Rendering ─────────────────────────────────────────────── */
@@ -5387,10 +5508,21 @@ function renderProvenanceSection(desc) {
 function renderTraceSection(tasks) {
     const rows = tasks
         .map((t) => {
-            const sc = t.status === "COMPLETED" ? "task-ok" : t.status === "FAILED" ? "task-fail" : "task-other";
-            return `<tr>
+            const sc = t.retried
+                ? "task-retried"
+                : TRACE_DONE_STATUSES.has(t.status)
+                  ? "task-ok"
+                  : t.status === "FAILED"
+                    ? "task-fail"
+                    : "task-other";
+            const note = t.retried
+                ? ` <span class="task-note">${t.outOfMemory ? "out of memory, retried" : "retried"}</span>`
+                : t.outOfMemory
+                  ? ' <span class="task-note">out of memory</span>'
+                  : "";
+            return `<tr${t.retried ? ' class="trace-row-retried"' : ""}>
             <td>${e(t.name)}</td>
-            <td><span class="task-status ${sc}">${e(t.status)}</span></td>
+            <td><span class="task-status ${sc}">${e(t.status)}</span>${note}</td>
             <td class="mono">${e(t.exit)}</td>
             <td class="mono">${e(t.duration)}</td>
             <td class="mono">${e(t.realtime)}</td>
@@ -8816,7 +8948,7 @@ function getRunsInScope() {
 
 // Drop everything hydration attached to a run, resetting it to its
 // buildInitialRun shape except for the settled status fields: status,
-// failureStep, statusProvisional, and statusSettled survive so badges and
+// failureStep, memoryRetriedSteps, statusProvisional, and statusSettled survive so badges and
 // summary stats stay truthful without a refetch. The cleared queueing flags
 // make the run re-fetch once it matters again (re-entering the filtered set,
 // or a card reveal) — cheaply, via the persistent blob cache.
@@ -9277,7 +9409,12 @@ async function scanRunIssue(run) {
 // run's failure step so the shared Failure Step filter applies here too.
 function applyIssueRecord(run, record) {
     run.issue = record;
-    run.failureStep = record.process ? classifyFailedTaskStep(record.process) : "other";
+    run.failureStep =
+        String(record.exitStatus) === OUT_OF_MEMORY_EXIT_CODE
+            ? OUT_OF_MEMORY_FAILURE_STEP
+            : record.process
+              ? classifyFailedTaskStep(record.process)
+              : "other";
     run.traceLoaded = true;
     run.statusSettled = true;
 }
@@ -9403,7 +9540,11 @@ function renderIssueGroup(group, rank, scannedTotal, maxCount, filter) {
     };
     const chips = [
         renderIssueChips("Process", sortedCounts(group.processes), stepHref),
-        renderIssueChips("Exit", sortedCounts(group.exitStatuses)),
+        renderIssueChips("Exit", sortedCounts(group.exitStatuses), (exit) =>
+            String(exit) === OUT_OF_MEMORY_EXIT_CODE
+                ? narrowUrl({ ...filterNarrowParams(filter), failureStep: OUT_OF_MEMORY_FAILURE_STEP })
+                : null
+        ),
         renderIssueChips("Version", sortedCounts(group.versions), (version) =>
             narrowUrl({ ...filterNarrowParams(filter), pipelineVersion: version })
         ),

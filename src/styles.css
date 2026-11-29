@@ -1558,6 +1558,20 @@ details[open] > .run-section-title::before {
     background: var(--color-accent-subtle);
     color: var(--color-text-secondary);
 }
+/* A failed attempt that a later attempt at the step superseded. */
+.task-retried {
+    background: var(--color-accent-subtle);
+    color: var(--color-text-secondary);
+    text-decoration: line-through;
+}
+.trace-row-retried td {
+    color: var(--color-text-secondary);
+}
+.task-note {
+    font-size: 0.78em;
+    color: var(--color-text-secondary);
+    white-space: nowrap;
+}
 
 /* ─── Log links ─────────────────────────────────────────────── */
 .log-links {
@@ -2944,6 +2958,20 @@ a.prov-hash-link:hover {
     --tag-on-color: #1a1a2e;
 }
 
+.run-tag-memory {
+    --tag-color: #d9822b;
+    --tag-on-color: #1a1a2e;
+}
+
+/* A tag that only informs, with no search term behind it. */
+.run-tag-static {
+    cursor: default;
+}
+
+.run-tag-static:hover .run-tag-value {
+    background: color-mix(in srgb, var(--tag-color) 18%, var(--color-surface));
+}
+
 /* ─── Tests-page banner ─────────────────────────────────────── */
 .tests-page-banner {
     display: flex;
@@ -3422,7 +3450,9 @@ a.prov-hash-link:hover {
     align-items: center;
     flex-wrap: wrap;
     gap: 6px;
-    flex: 1;
+    /* The basis makes the context wrap below the tags rather than shrink to a
+       sliver when a card carries several of them. */
+    flex: 1 1 18rem;
     min-width: 0;
     font-size: 0.88em;
 }
