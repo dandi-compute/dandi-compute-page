@@ -4,6 +4,7 @@
 
 ### 🚀 Enhancement
 
+- Added an out-of-memory failure category for jobs whose last attempt at a step ran out of memory, and a tag counting the steps a successful job retried for memory. ([#232](https://github.com/dandi-compute/dandi-compute-page/pull/232))
 - Added a Queue History section to the Status page that charts pending jobs per reason, memory held against each QOS's per-user cap, the fair-share factor and the median pending priority over 24 hours, 7 days or 30 days, from the runner's hourly history. ([#231](https://github.com/dandi-compute/dandi-compute-page/pull/231))
 - Added a scheduling panel under the Status page's SLURM queue that counts pending jobs per reason, meters running jobs against each QOS's per-user caps, and shows each pending job's priority breakdown, the fair-share factor and the partition and QOS limits. ([#230](https://github.com/dandi-compute/dandi-compute-page/pull/230))
 - Added a tag naming each job's pipeline to its card, which filters the dashboard to that pipeline when clicked. ([#223](https://github.com/dandi-compute/dandi-compute-page/pull/223))
@@ -19,4 +20,5 @@
 
 ### 🐛 Bug Fix
 
+- Fixed resumed job capsules showing as stalled and memory-retried steps counting as failures, by settling each pipeline step on its last attempt. ([#232](https://github.com/dandi-compute/dandi-compute-page/pull/232))
 - Fixed the home directory's quota report showing as raw text instead of being read, because of its "Last updated" line. ([#224](https://github.com/dandi-compute/dandi-compute-page/pull/224))
