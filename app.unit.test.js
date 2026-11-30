@@ -7,6 +7,7 @@ const {
     parseSearchTerms,
     pipelineDisplayName,
     renderRunTags,
+    markPendingReruns,
     searchTermsToParams,
     buildInitialRun,
     buildRunPath,
@@ -412,6 +413,214 @@ describe("app unit behavior", () => {
         expect(parsed.status).toBe("failed");
         expect(parsed.tasks).toHaveLength(2);
         expect(parsed.tasks[1]).toMatchObject({ name: "step-two", status: "FAILED" });
+    });
+
+    const TRACE_HEADER = "task_id\tname\tstatus\texit\tsubmit\tduration";
+    const traceOf = (...rows) => [TRACE_HEADER, ...rows.map((row) => row.join("\t"))].join("\n");
+
+    describe("parseTrace settles each step by its last attempt", () => {
+        it.each([
+            [
+                "a resumed run with cached steps",
+                traceOf(
+                    ["1", "job_dispatch", "CACHED", "0", "2026-10-01 05:17:05.003", "1m 9s"],
+                    ["2", "curation", "COMPLETED", "0", "2026-10-01 06:00:00.000", "5m"]
+                ),
+                "success",
+                0,
+            ],
+            [
+                "a step retried after running out of memory",
+                traceOf(
+                    ["1", "preprocessing", "FAILED", "137", "2026-10-01 05:00:00.000", "10m 5s"],
+                    ["2", "preprocessing", "COMPLETED", "0", "2026-10-01 05:10:06.000", "20m"]
+                ),
+                "success",
+                1,
+            ],
+            [
+                "a pool worker killed, then retried",
+                traceOf(
+                    ["1", "postprocessing", "FAILED", "1", "2026-10-01 05:00:00.000", "1h 2m"],
+                    ["2", "postprocessing", "FAILED", "137", "2026-10-01 06:02:00.500", "1h"],
+                    ["3", "postprocessing", "COMPLETED", "0", "2026-10-01 07:02:01.000", "1h"]
+                ),
+                "success",
+                1,
+            ],
+            [
+                "a last attempt that still ran out of memory",
+                traceOf(
+                    ["1", "visualization", "FAILED", "137", "2026-10-01 05:00:00.000", "7m 30s"],
+                    ["2", "visualization", "FAILED", "137", "2026-10-01 05:07:31.000", "7m 30s"]
+                ),
+                "failed",
+                1,
+            ],
+            [
+                // Parallel instances share a name but go in together, so the
+                // later ones aren't retries of the one that failed.
+                "a failed parallel instance that was never retried",
+                traceOf(
+                    ["24", "quality_control", "COMPLETED", "0", "2026-07-05 09:31:27.115", "1m 4s"],
+                    ["26", "quality_control", "FAILED", "-", "2026-07-05 09:31:26.951", "8m 15s"],
+                    ["27", "quality_control", "COMPLETED", "0", "2026-07-05 09:31:27.249", "1m 4s"]
+                ),
+                "failed",
+                0,
+            ],
+            [
+                "a run whose other steps were aborted",
+                traceOf(
+                    ["1", "nwb_units", "FAILED", "1", "2026-10-10 05:47:14.846", "1m 9s"],
+                    ["2", "quality_control", "ABORTED", "-", "2026-10-10 05:47:14.695", "-"]
+                ),
+                "failed",
+                0,
+            ],
+            [
+                "a step with no final row yet",
+                traceOf(["1", "spikesort", "SUBMITTED", "-", "2026-10-01 05:00:00.000", "-"]),
+                "running",
+                0,
+            ],
+        ])("reads %s", (_label, trace, expectedStatus, expectedRetriedSteps) => {
+            const parsed = parseTrace(trace);
+            expect(parsed.status).toBe(expectedStatus);
+            expect(parsed.memoryRetriedSteps).toBe(expectedRetriedSteps);
+        });
+
+        it("marks retried attempts in the task table", () => {
+            const parsed = parseTrace(
+                traceOf(
+                    ["1", "preprocessing", "FAILED", "137", "2026-10-01 05:00:00.000", "10m"],
+                    ["2", "preprocessing", "COMPLETED", "0", "2026-10-01 05:10:01.000", "20m"]
+                )
+            );
+            expect(parsed.tasks.map((task) => [task.retried, task.outOfMemory])).toEqual([
+                [true, true],
+                [false, false],
+            ]);
+        });
+
+        it.each([
+            [
+                "the attempt column",
+                "task_id\tname\tstatus\texit\tattempt\n1\tsort\tFAILED\t137\t1\n2\tsort\tCOMPLETED\t0\t2",
+            ],
+            [
+                "task order when the trace has no times",
+                "task_id\tname\tstatus\texit\n1\tsort\tFAILED\t137\n2\tsort\tCOMPLETED\t0",
+            ],
+        ])("pairs retries by %s", (_label, trace) => {
+            const parsed = parseTrace(trace);
+            expect(parsed.status).toBe("success");
+            expect(parsed.memoryRetriedSteps).toBe(1);
+        });
+
+        it("doesn't take another instance's next attempt for a retry", () => {
+            const trace = "task_id\tname\tstatus\texit\tattempt\n1\tsort\tFAILED\t137\t1\n2\tsort\tCOMPLETED\t0\t1";
+            expect(parseTrace(trace).status).toBe("failed");
+        });
+    });
+
+    it.each([
+        [
+            "a last attempt killed for lack of memory",
+            [{ name: "visualization", status: "FAILED", exit: "137", outOfMemory: true }],
+            "out-of-memory",
+        ],
+        [
+            "a failure after a memory retry succeeded elsewhere",
+            [
+                { name: "preprocessing", status: "FAILED", exit: "137", retried: true, outOfMemory: true },
+                { name: "preprocessing", status: "COMPLETED", exit: "0" },
+                { name: "post_process", status: "FAILED", exit: "1" },
+            ],
+            "post-processing",
+        ],
+    ])("derives the failure step of %s", (_label, tasks, expectedStep) => {
+        expect(runFailureStep({ status: "failed", tasks })).toBe(expectedStep);
+    });
+
+    it("filters runs by the out-of-memory failure category", () => {
+        const runs = [
+            { status: "failed", failureStep: "out-of-memory", id: 1 },
+            { status: "failed", failureStep: "pre-processing", id: 2 },
+            { status: "success", failureStep: null, memoryRetriedSteps: 2, id: 3 },
+        ];
+        expect(applyFilter(runs, { failureStep: "out-of-memory" })).toEqual([runs[0]]);
+        expect(applyFilter(runs, { failureStep: "exclude-job-dispatch" })).toEqual([runs[0], runs[1]]);
+    });
+
+    it.each([
+        ["a failed run out of memory", { status: "failed", failureStep: "out-of-memory" }, "out of memory", true],
+        ["a success with one memory retry", { status: "success", memoryRetriedSteps: 1 }, "1 step retried", false],
+        ["a success with memory retries", { status: "success", memoryRetriedSteps: 3 }, "3 steps retried", false],
+    ])("tags %s", (_label, run, expectedText, expectedLink) => {
+        const host = document.createElement("div");
+        host.innerHTML = renderRunTags(run);
+        const tag = host.querySelector(".run-tag-memory");
+        expect(tag.querySelector(".run-tag-value").textContent).toBe(expectedText);
+        expect(tag.tagName === "A").toBe(expectedLink);
+        if (expectedLink) expect(tag.getAttribute("href")).toContain("failureStep=out-of-memory");
+    });
+
+    it.each([
+        ["a success without retries", { status: "success", memoryRetriedSteps: 0 }],
+        ["a failure in another category", { status: "failed", failureStep: "pre-processing" }],
+    ])("leaves %s untagged", (_label, run) => {
+        expect(renderRunTags(run)).toBe("");
+    });
+
+    describe("markPendingReruns", () => {
+        const hoursAgo = (hours) => new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
+        const job = (jobId, status, createdAt, overrides = {}) => ({
+            jobId,
+            status,
+            createdAt,
+            dandisetId: "001275",
+            dandiPath: "sub-a/sub-a_ecephys.nwb",
+            pipelineName: "aind+ephys",
+            ...overrides,
+        });
+
+        it.each([
+            ["a later queued job", [job("new", "queued", hoursAgo(1))], { jobId: "new", stalled: false }],
+            ["a later job running past a day", [job("new", "running", hoursAgo(30))], { jobId: "new", stalled: true }],
+            [
+                "the newest of several later jobs",
+                [job("mid", "queued", hoursAgo(10)), job("new", "queued", hoursAgo(1))],
+                { jobId: "new", stalled: false },
+            ],
+            ["only an earlier queued job", [job("old", "queued", hoursAgo(100))], null],
+            ["a later job that also failed", [job("new", "failed", hoursAgo(1))], null],
+            [
+                "a later job for another recording",
+                [job("new", "queued", hoursAgo(1), { dandiPath: "sub-b/x.nwb" })],
+                null,
+            ],
+            ["a later job for another pipeline", [job("new", "queued", hoursAgo(1), { pipelineName: "lfp" })], null],
+        ])("links a failed job to %s", (_label, others, expectedRerun) => {
+            const failed = job("old-failed", "failed", hoursAgo(48));
+            markPendingReruns([failed, ...others]);
+            expect(failed.pendingRerun).toEqual(expectedRerun);
+        });
+    });
+
+    it.each([
+        ["a pending rerun", { jobId: "job-new", stalled: false }, "pending"],
+        ["a stalled rerun", { jobId: "job-new", stalled: true }, "stalled"],
+    ])("tags a failed job with %s", (_label, pendingRerun, expectedValue) => {
+        const host = document.createElement("div");
+        host.innerHTML = renderRunTags({ status: "failed", failureStep: "other", pendingRerun });
+        const tag = host.querySelector(".run-tag-rerun");
+        expect(tag.querySelector(".run-tag-value").textContent).toBe(expectedValue);
+        expect(new URL(tag.href, "http://x/").searchParams.get("q")).toBe("job-new");
+    });
+
+    it("doesn't tag a successful job with a rerun", () => {
+        expect(renderRunTags({ status: "success", pendingRerun: { jobId: "job-new", stalled: false } })).toBe("");
     });
 
     it("derives run failure step priority from failed tasks", () => {
