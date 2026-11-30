@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.10.0";
+const APP_VERSION = "1.11.0";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -312,17 +312,22 @@ function isFailedStatus(status) {
     return String(status).toLowerCase() === "failed";
 }
 
+// The failure category of a run whose failed steps are *taskNames*.
+function failureStepOfTaskNames(taskNames) {
+    const failedSteps = taskNames.map((name) => classifyFailedTaskStep(name));
+    if (failedSteps.includes("pre-processing")) return "pre-processing";
+    if (failedSteps.includes("post-processing")) return "post-processing";
+    if (failedSteps.includes("job-dispatch")) return "job-dispatch";
+    return "other";
+}
+
 function runFailureStep(run) {
     if (!isFailedStatus(run.status)) return null;
     const failedTasks = (run.tasks ?? []).filter((task) => isFailedStatus(task.status) && !task.retried);
     if (failedTasks.length === 0) return "other";
     if (failedTasks.some((task) => task.outOfMemory)) return OUT_OF_MEMORY_FAILURE_STEP;
-
-    const failedSteps = failedTasks.map((task) => classifyFailedTaskStep(task.name));
-    if (failedSteps.includes("pre-processing")) return "pre-processing";
-    if (failedSteps.includes("post-processing")) return "post-processing";
-    if (failedSteps.includes("job-dispatch")) return "job-dispatch";
-    return "other";
+    const failureStep = failureStepOfTaskNames(failedTasks.map((task) => task.name));
+    return failureStep;
 }
 
 // Whether any user-facing filter parameter is active (shared by the filter
@@ -2029,8 +2034,20 @@ function capsuleDatasetDescriptionPath(jobId, paths) {
 //   - the presence flags come from the capsule's `status` (pending → code only,
 //     stalled → submitted, failed → logs without output, successful → output)
 //     plus whether any of its assets sit under `logs/`.
-// The capsule's `status` is folded into those flags rather than passed through,
-// so that the page keeps deriving its own status vocabulary from them.
+// A table with a `failure_step` column was written by a core that settles a
+// capsule with output against its trace, so its `status` is passed through as
+// authoritative, with `failure_step` as its failure category. In an older
+// table, `successful` only means output exists, so the status is left for the
+// trace to settle.
+// The page's status for each `jobs.tsv` status. `unknown` is left out, so the
+// page derives one from the presence flags instead.
+const PAGE_STATUS_BY_JOB_STATUS = {
+    pending: "queued",
+    stalled: "running",
+    failed: "failed",
+    successful: "success",
+};
+
 function joinJobsAndPaths(jobRows, pathRows) {
     const pathsByJob = new Map();
     for (const row of pathRows) {
@@ -2051,6 +2068,8 @@ function joinJobsAndPaths(jobRows, pathRows) {
         const hasLogPath =
             runPath !== null && Object.keys(outputPaths).some((path) => path.startsWith(`${runPath}/logs/`));
         const status = row.status || null;
+        const statusIsAuthoritative = Object.hasOwn(row, "failure_step");
+        const failedStepNames = (row.failure_step ?? "").split(",").filter(Boolean);
         return {
             job_id: row.job_id || null,
             dandiset_id: row.dandiset_id || null,
@@ -2072,6 +2091,9 @@ function joinJobsAndPaths(jobRows, pathRows) {
             has_been_submitted: status !== "pending",
             has_output: status === "successful",
             has_logs: status === "failed" || hasLogPath,
+            status: statusIsAuthoritative ? (PAGE_STATUS_BY_JOB_STATUS[status] ?? null) : null,
+            failure_step:
+                statusIsAuthoritative && failedStepNames.length > 0 ? failureStepOfTaskNames(failedStepNames) : null,
             dataset_description_path: datasetDescriptionPath
                 ? { [datasetDescriptionPath]: blobIdsByPath.get(datasetDescriptionPath) }
                 : {},
@@ -2460,9 +2482,9 @@ function parseQueueEntries(entries) {
             hasBeenSubmitted: entry.has_been_submitted ?? false,
             hasOutput: entry.has_output,
             hasLogs: entry.has_logs,
-            // Upstream may eventually publish authoritative status/failure-step
-            // fields in the state entries; surface them so the initial render
-            // can use them and hydration can skip trace-based refinement.
+            // A trace-aware jobs.tsv carries an authoritative status and
+            // failure step (see joinJobsAndPaths), so the first render already
+            // shows the settled status and hydration only adds detail.
             stateStatus: entry.status ?? null,
             stateFailureStep: entry.failure_step ?? null,
             contentHash: entry.content_id ?? null,
@@ -2707,6 +2729,13 @@ function renderSummary(runs) {
     const successfulRuns = runs.filter((run) => run.status === "success");
     const runsWithKnownByteCounts = successfulRuns.filter((run) => runByteCount(run) !== null).length;
     const totalBytes = sumRunByteCounts(successfulRuns);
+    // Until every successful run's trace is read, a table from before the
+    // trace-aware status may still be counting failed runs as successful.
+    const unconfirmed = successfulRuns.filter((run) => run.statusProvisional).length;
+    const provisionalClass = unconfirmed ? " summary-provisional" : "";
+    const provisionalTitle = unconfirmed
+        ? ` (provisional: ${unconfirmed} successful run${unconfirmed !== 1 ? "s" : ""} not yet confirmed by trace)`
+        : "";
     const filter = parseFilter();
     const successHref = narrowUrl({ ...filterNarrowParams(filter, ["failureStep", "status"]), status: "success" });
     const failedHref = narrowUrl({ ...filterNarrowParams(filter, ["status"]), status: "failed" });
@@ -2747,7 +2776,7 @@ function renderSummary(runs) {
             ${
                 isArchive
                     ? ""
-                    : `<a class="stat-item stat-success" href="${e(successHref)}" title="Show only successful runs">
+                    : `<a class="stat-item stat-success${provisionalClass}" href="${e(successHref)}" title="Show only successful runs${e(provisionalTitle)}">
                 <span class="stat-value">${success}</span>
                 <span class="stat-label">Successful</span>
             </a>`
@@ -2755,7 +2784,7 @@ function renderSummary(runs) {
             ${
                 isArchive
                     ? ""
-                    : `<a class="stat-item stat-failed" href="${e(failedHref)}" title="Show only failed runs">
+                    : `<a class="stat-item stat-failed${provisionalClass}" href="${e(failedHref)}" title="Show only failed runs${e(provisionalTitle)}">
                 <span class="stat-value">${failed}</span>
                 <span class="stat-label">Failed</span>
             </a>`
@@ -2777,8 +2806,16 @@ function renderSummary(runs) {
                     : ""
             }
             ${
+                unconfirmed
+                    ? `<div class="stat-item stat-confirming" title="Successful runs whose trace has not been read yet. Their status may still change.">
+                <span class="stat-value">${unconfirmed}</span>
+                <span class="stat-label">Confirming</span>
+            </div>`
+                    : ""
+            }
+            ${
                 runsWithKnownByteCounts
-                    ? `<div class="stat-item stat-bytes">
+                    ? `<div class="stat-item stat-bytes${provisionalClass}"${provisionalTitle ? ` title="${e(provisionalTitle.trim())}"` : ""}>
                <span class="stat-value">${formatByteCount(totalBytes)}</span>
                <span class="stat-label">DATA PROCESSED</span>
            </div>`
@@ -8812,8 +8849,13 @@ async function hydrateRunStatus(run) {
               ? parsed.status
               : "success"
           : deriveFlagStatus(run);
-    const failureStep =
-        run.stateFailureStep ?? (isFailedStatus(status) ? runFailureStep({ status, tasks: parsed.tasks }) : null);
+    // The trace tells an out-of-memory failure apart, which the table's
+    // failure step cannot, so it wins whenever it has tasks.
+    const failureStep = !isFailedStatus(status)
+        ? null
+        : parsed.tasks.length > 0
+          ? runFailureStep({ status, tasks: parsed.tasks })
+          : (run.stateFailureStep ?? runFailureStep({ status, tasks: [] }));
     Object.assign(run, {
         ...parsed,
         status,

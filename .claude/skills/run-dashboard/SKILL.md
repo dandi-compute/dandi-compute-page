@@ -68,9 +68,12 @@ open it in Chromium, and stub the external endpoints at the network boundary.
   MUST sit under that same directory (`.../logs/trace.txt`,
   `.../derivatives/visualization/...`) or every artifact resolves to null and nothing is
   fetched. A job with no `dataset_description.json` row has no capsule directory at all.
-- A job's `status` in `jobs.tsv` only sets the presence flags (pending, stalled, failed,
-  successful). The page derives its own status from those flags and the trace, so a
-  `successful` job whose trace shows failed tasks still renders as failed.
+- A `jobs.tsv` with a `failure_step` column is trace-aware. Its `status` is passed through
+  as the run's authoritative status, so the trace does not change it. In a table without
+  that column, `status` only sets the presence flags (pending, stalled, failed,
+  successful). The page then derives its own status from those flags and the trace, so a
+  `successful` job whose trace shows failed tasks still renders as failed, and the summary
+  is marked provisional until every such trace is read.
 - Fulfilled ETags on cross-origin fetches aren't exposed to page JS without
   `Access-Control-Expose-Headers: ETag`, so If-None-Match assertions against
   stubs need that header (the real GitHub CDN sends it).
