@@ -4,6 +4,7 @@
 
 ### 🚀 Enhancement
 
+- Marked the dashboard summary as provisional, with a count of runs still confirming, while successful runs await their trace. ([#235](https://github.com/dandi-compute/dandi-compute-page/pull/235))
 - Showed a failed job's common issue in its card's Logs section when other failed jobs ended with the same error, using the Common Issues page's summary card and linking to that page opened at the group with a new `issue` parameter. ([#233](https://github.com/dandi-compute/dandi-compute-page/pull/233))
 - Added an out-of-memory failure category for jobs whose last attempt at a step ran out of memory, and a tag counting the steps a successful job retried for memory. ([#232](https://github.com/dandi-compute/dandi-compute-page/pull/232))
 - Added a "rerun" tag to failed jobs that links to a later job for the same recording that is still queued or running. ([#232](https://github.com/dandi-compute/dandi-compute-page/pull/232))
@@ -22,5 +23,6 @@
 
 ### 🐛 Bug Fix
 
+- Fixed the dashboard summary changing after load by taking each job's status and failure step from a trace-aware `jobs.tsv` at first render. ([#235](https://github.com/dandi-compute/dandi-compute-page/pull/235))
 - Fixed resumed job capsules showing as stalled and memory-retried steps counting as failures, by settling each pipeline step on its last attempt. ([#232](https://github.com/dandi-compute/dandi-compute-page/pull/232))
 - Fixed the home directory's quota report showing as raw text instead of being read, because of its "Last updated" line. ([#224](https://github.com/dandi-compute/dandi-compute-page/pull/224))
