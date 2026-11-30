@@ -5949,6 +5949,47 @@ describe("common issues extraction", () => {
     });
 });
 
+describe("common issue summary card", () => {
+    const { groupIssues, issueRecordFromLog, issuesPageHref, renderIssueGroup } = require("./app");
+    const run = (source, message) => ({
+        source,
+        pipelineVersion: "1.4.0",
+        dandisetId: "000001",
+        createdAt: "2026-10-01T00:00:00Z",
+        issue: { ...issueRecordFromLog(null), process: "preprocessing", message, signature: message },
+    });
+    const [group] = groupIssues([run("main", "ValueError: boom"), run("archive", "ValueError: boom")]);
+    const render = (rank, options) => {
+        const tpl = document.createElement("template");
+        tpl.innerHTML = renderIssueGroup(group, rank, 4, 2, parseFilter(""), options);
+        return tpl.content.firstElementChild;
+    };
+
+    it.each([
+        ["the Common Issues page", 1, {}, "#1", "2", "jobs · 50%", true, null],
+        ["a settled card", 1, { embedded: true }, "#1", "2", "jobs · 50%", false, "issue"],
+        ["a provisional card", null, { embedded: true, provisional: true }, null, "≥2", "jobs so far", false, "issue"],
+    ])("renders for %s", (_label, rank, options, rankText, countText, countLabel, hasSource, section) => {
+        const li = render(rank, options);
+        expect(li.querySelector(".issue-rank")?.textContent ?? null).toBe(rankText);
+        expect(li.querySelector(".issue-count-value").textContent).toBe(countText);
+        expect(li.querySelector(".issue-count-label").textContent).toBe(countLabel);
+        const chipLabels = [...li.querySelectorAll(".issue-chip-label")].map((el) => el.textContent);
+        expect(chipLabels.includes("Source")).toBe(hasSource);
+        expect(li.querySelector("details").dataset.section ?? null).toBe(section);
+    });
+
+    it("links to the Common Issues page at one signature", () => {
+        const href = issuesPageHref("ValueError: x (<n> found) & more", "archive");
+        const params = new URLSearchParams(href);
+        expect(Object.fromEntries(params)).toEqual({
+            view: "issues",
+            source: "archive",
+            issue: "ValueError: x (<n> found) & more",
+        });
+    });
+});
+
 describe("Status page", () => {
     it("lays the Status page out as queue, queue history and disk sections with their containers", () => {
         const root = document.createElement("div");

@@ -1575,7 +1575,15 @@ describe("progressive queue loading", () => {
 });
 
 describe("common issues page", () => {
-    const { clearBlobMemoryCache, loadIssuesData, issuesScanIdle, renderIssuesPage } = require("./app");
+    const {
+        clearBlobMemoryCache,
+        COMMON_ISSUE_MIN_JOBS,
+        issuesPageHref,
+        loadIssuesData,
+        issuesScanIdle,
+        renderIssuesPage,
+        runIssueScanIdle,
+    } = require("./app");
     const MAIN_MANIFEST_URL = "https://dandiarchive.s3.amazonaws.com/dandisets/001697/draft/assets.jsonld";
     const ARCHIVE_MANIFEST_URL = "https://dandiarchive.s3.amazonaws.com/dandisets/001873/draft/assets.jsonld";
     const blobUrlFor = (id) => `https://dandiarchive.s3.amazonaws.com/blobs/${id.slice(0, 3)}/${id.slice(3, 6)}/${id}`;
@@ -1843,6 +1851,137 @@ describe("common issues page", () => {
         await issuesScanIdle();
         expect(logFetches()).toBe(2);
         expect([...document.querySelectorAll(".issue-group")]).toHaveLength(2);
+    });
+
+    it("opens, highlights, and scrolls to the group named by the issue param", async () => {
+        const signature = "ValueError: No spikes detected (<n> found)";
+        window.history.replaceState(null, "", `/${issuesPageHref(signature, "main")}`);
+        const scrolled = vi.fn();
+        const original = Element.prototype.scrollIntoView;
+        Element.prototype.scrollIntoView = scrolled;
+        installFetch(MAIN(), ARCHIVE());
+        try {
+            await loadIssuesData();
+            await issuesScanIdle();
+        } finally {
+            Element.prototype.scrollIntoView = original;
+        }
+
+        const focused = document.querySelectorAll(".issue-group-focused");
+        expect(focused).toHaveLength(1);
+        expect(focused[0].querySelector(".issue-message").textContent).toBe(signature);
+        expect(focused[0].querySelector("details").open).toBe(true);
+        expect(scrolled).toHaveBeenCalledTimes(1);
+    });
+
+    describe("on a failed job's dashboard card", () => {
+        const DASHBOARD = () =>
+            tablesFor("ccc", [
+                {
+                    id: "job-000000000011",
+                    dandiset: "000111",
+                    subject: "a",
+                    version: "1.4.0",
+                    status: "failed",
+                    log: logFor("preprocessing", "ValueError: No spikes detected (0 found)"),
+                },
+                {
+                    id: "job-000000000012",
+                    dandiset: "000111",
+                    subject: "b",
+                    version: "1.4.0",
+                    status: "failed",
+                    log: logFor("preprocessing", "ValueError: No spikes detected (7 found)"),
+                },
+                {
+                    id: "job-000000000013",
+                    dandiset: "000222",
+                    subject: "c",
+                    version: "1.4.0",
+                    status: "failed",
+                    log: logFor("job_dispatch", "RuntimeError: something only this job hit"),
+                },
+                {
+                    id: "job-000000000014",
+                    dandiset: "000222",
+                    subject: "d",
+                    version: "1.4.0",
+                    status: "successful",
+                    log: "all good",
+                },
+            ]);
+        const logFetches = () => global.fetch.mock.calls.filter(([u]) => String(u).includes("ccclog")).length;
+        const cardFor = (subject) =>
+            [...document.querySelectorAll(".run-entry")].find((card) =>
+                card.dataset.runKey.includes(`sub-${subject}/`)
+            );
+
+        async function openLogs(subject) {
+            const logs = cardFor(subject).querySelector('details[data-section="logs"]');
+            logs.open = true;
+            logs.dispatchEvent(new Event("toggle"));
+            await runIssueScanIdle();
+            return cardFor(subject);
+        }
+
+        beforeEach(async () => {
+            window.history.replaceState(null, "", "/?view=dashboard");
+            installFetch(DASHBOARD(), tablesFor("ddd", []));
+            initHydrationPromotion();
+            await loadQueueData();
+            await hydrationIdle();
+        });
+
+        afterEach(() => cancelHydration());
+
+        it("reads no logs until a failed job's Logs section is opened", async () => {
+            expect(logFetches()).toBe(0);
+            expect(document.querySelectorAll(".run-issue")).toHaveLength(0);
+            expect(cardFor("d").querySelector(".run-issue-slot")).toBeNull();
+        });
+
+        it("shows the shared group's summary card, linked to the Common Issues page", async () => {
+            const card = await openLogs("a");
+
+            // Only the three failed jobs' logs, never the successful one's.
+            expect(logFetches()).toBe(3);
+            const issue = card.querySelector(".run-issue");
+            expect(issue.querySelector(".issue-message").textContent).toBe(
+                "ValueError: No spikes detected (<n> found)"
+            );
+            expect(issue.querySelector(".issue-count-value").textContent).toBe(String(COMMON_ISSUE_MIN_JOBS));
+            expect(issue.querySelector(".issue-rank").textContent).toBe("#1");
+            expect(issue.querySelectorAll(".issue-jobs tbody tr")).toHaveLength(2);
+            expect(issue.querySelector(".run-issue-progress")).toBeNull();
+            const href = new URLSearchParams(issue.querySelector(".run-issue-link").getAttribute("href"));
+            expect(Object.fromEntries(href)).toEqual({
+                view: "issues",
+                source: "main",
+                issue: "ValueError: No spikes detected (<n> found)",
+            });
+            // The peer's card picked up the same group from the shared scan.
+            expect(cardFor("b").querySelector(".run-issue .issue-count-value").textContent).toBe("2");
+        });
+
+        it("notes when no other failed job shares the error", async () => {
+            const card = await openLogs("c");
+
+            expect(card.querySelector(".run-issue-list")).toBeNull();
+            expect(card.querySelector(".run-issue-unique .run-issue-status").textContent).toBe(
+                "No other failed job here ended with this error."
+            );
+        });
+
+        it("reuses cached records instead of refetching the logs", async () => {
+            await openLogs("a");
+            expect(logFetches()).toBe(3);
+
+            await loadQueueData();
+            await hydrationIdle();
+            await openLogs("a");
+            expect(logFetches()).toBe(3);
+            expect(cardFor("a").querySelector(".run-issue .issue-count-value").textContent).toBe("2");
+        });
     });
 
     it("renders an empty state and shows errors from the state fetch", async () => {

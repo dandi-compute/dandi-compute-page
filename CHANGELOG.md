@@ -4,6 +4,7 @@
 
 ### 🚀 Enhancement
 
+- Showed a failed job's common issue in its card's Logs section when other failed jobs ended with the same error, using the Common Issues page's summary card and linking to that page opened at the group with a new `issue` parameter. ([#233](https://github.com/dandi-compute/dandi-compute-page/pull/233))
 - Added an out-of-memory failure category for jobs whose last attempt at a step ran out of memory, and a tag counting the steps a successful job retried for memory. ([#232](https://github.com/dandi-compute/dandi-compute-page/pull/232))
 - Added a "rerun" tag to failed jobs that links to a later job for the same recording that is still queued or running. ([#232](https://github.com/dandi-compute/dandi-compute-page/pull/232))
 - Added a Queue History section to the Status page that charts pending jobs per reason, memory held against each QOS's per-user cap, the fair-share factor and the median pending priority over 24 hours, 7 days or 30 days, from the runner's hourly history. ([#231](https://github.com/dandi-compute/dandi-compute-page/pull/231))
