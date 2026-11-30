@@ -9615,7 +9615,9 @@ function renderIssueGroup(group, rank, scannedTotal, maxCount, filter, options =
     const focused = !embedded && group.key === _focusedIssueKey ? " issue-group-focused" : "";
     const countValue = provisional ? `≥${group.count}` : String(group.count);
     const countLabel = `${group.count === 1 ? "job" : "jobs"}${provisional ? " so far" : ` · ${share}%`}`;
-    const rankHtml = rank ? `<span class="issue-rank">#${rank}</span>` : "";
+    // Rendered into markup: coerce to an integer first.
+    const rankNumber = Math.max(0, Math.trunc(Number(rank)) || 0);
+    const rankHtml = rankNumber ? `<span class="issue-rank">#${rankNumber}</span>` : "";
     const sectionAttr = embedded ? ' data-section="issue"' : "";
     return `<li class="issue-group${group.signature === null ? " issue-group-nodetails" : ""}${focused}">
 <details class="issue-details" data-issue-key="${e(group.key)}"${sectionAttr}${open}>
