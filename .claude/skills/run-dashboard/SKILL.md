@@ -77,6 +77,12 @@ open it in Chromium, and stub the external endpoints at the network boundary.
 - Fulfilled ETags on cross-origin fetches aren't exposed to page JS without
   `Access-Control-Expose-Headers: ETag`, so If-None-Match assertions against
   stubs need that header (the real GitHub CDN sends it).
+- A claimed capsule awaiting logs (`stalled` in `jobs.tsv`) reads "Running" or "Lost" by
+  whether its claim ID (`{array job}_{task}`) is in the squeue snapshot's JOBID column. The
+  ID comes from `jobs.tsv`'s `claim` column, or, for tables without one, from the newest
+  `code/submitted_date-*` marker blob listed in the manifest. Stub the snapshot with a
+  `takenAt` (record name) under 15 minutes old and after `job_submission_time`, or no
+  capsule is ever called lost.
 - The flat layout is the default (`?layout=tree` or a stored `layoutMode` of `tree`
   switches to the tree), and its cards are in the DOM from first paint.
 - Tree-group bodies render lazily: run cards don't exist in the DOM until their

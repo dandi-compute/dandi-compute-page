@@ -64,6 +64,12 @@ const {
     qosUsage,
     parseLimits,
     stopMonitors,
+    squeueArrayTaskStates,
+    liveQueueFromSnapshot,
+    setLiveQueue,
+    liveTaskState,
+    isLost,
+    runStatusBadge,
     summarizeSqueueJobs,
     archiveStateCacheKey,
     fetchSlurmLogs,
@@ -6443,5 +6449,226 @@ describe("queue history", () => {
         expect(root.querySelector('[data-history-range="7"]').getAttribute("aria-pressed")).toBe("true");
         root.innerHTML = renderQueueHistory({ days: 7, error: "boom" });
         expect(root.querySelector(".squeue-status").textContent).toBe("unavailable");
+    });
+});
+
+// squeue's fixed-width table: JOBID and ST right-aligned, the rest left-aligned.
+const claimSqueueLine = (jobId, name, state) => `${jobId.padStart(20)} ${name.padEnd(32)} ${state.padStart(2)}`;
+const CLAIM_SQUEUE_HEADER = claimSqueueLine("JOBID", "NAME", "ST");
+const claimSqueueRow = (jobId, state) => claimSqueueLine(jobId, "dandicompute-dispatch-lfp", state);
+const squeueSnapshot = (rows, { takenAt = Date.now(), exitStatus = "0" } = {}) => ({
+    takenAt,
+    exitStatus,
+    stdout: [CLAIM_SQUEUE_HEADER, ...rows.map(([jobId, state]) => claimSqueueRow(jobId, state))].join("\n"),
+});
+
+describe("squeueArrayTaskStates", () => {
+    it.each([
+        ["a listed task", [["31036014_2", "R"]], { "31036014_2": "R" }],
+        [
+            "folded pending tasks",
+            [["30967997_[3-5,9%4]", "PD"]],
+            { "30967997_3": "PD", "30967997_4": "PD", "30967997_5": "PD", "30967997_9": "PD" },
+        ],
+        ["a stepped range", [["7_[1-5:2]", "PD"]], { "7_1": "PD", "7_3": "PD", "7_5": "PD" }],
+        ["a job that is not an array task", [["31026200", "PD"]], {}],
+    ])("reads %s", (_label, rows, expected) => {
+        const tasks = squeueArrayTaskStates(squeueSnapshot(rows).stdout);
+        expect(Object.fromEntries(tasks)).toEqual(expected);
+    });
+
+    it("gives null for output that is not squeue's table", () => {
+        expect(squeueArrayTaskStates("slurm_load_jobs error: Socket timed out")).toBe(null);
+    });
+});
+
+describe("liveQueueFromSnapshot", () => {
+    it.each([
+        ["no snapshot", null],
+        ["a failed squeue", squeueSnapshot([["1_1", "R"]], { exitStatus: "1" })],
+        ["unreadable output", { takenAt: Date.now(), exitStatus: "0", stdout: "garbled" }],
+        ["no snapshot time", { ...squeueSnapshot([["1_1", "R"]]), takenAt: null }],
+    ])("gives null for %s, so nothing is called lost", (_label, snapshot) => {
+        expect(liveQueueFromSnapshot(snapshot)).toBe(null);
+    });
+
+    it("keeps an empty queue, in which every claimed task is gone", () => {
+        const liveQueue = liveQueueFromSnapshot(squeueSnapshot([]));
+        expect(liveQueue.tasks.size).toBe(0);
+    });
+});
+
+describe("live queue job status", () => {
+    const HOUR = 60 * 60 * 1000;
+    const iso = (msAgo) => new Date(Date.now() - msAgo).toISOString();
+    const claimedRun = (overrides = {}) => ({
+        status: "running",
+        hasBeenSubmitted: true,
+        hasLogs: false,
+        hasOutput: false,
+        claim: "31036014_2",
+        createdAt: iso(2 * HOUR),
+        submittedAt: iso(HOUR),
+        ...overrides,
+    });
+
+    afterEach(() => setLiveQueue(null));
+
+    it.each([
+        ["its task running", [["31036014_2", "R"]], {}, "R", "▶ Running"],
+        ["its task pending again after a requeue", [["31036014_2", "PD"]], {}, "PD", "▶ Running"],
+        ["its task gone", [["31036014_1", "R"]], {}, "absent", "⊘ Lost"],
+        ["its task gone, though created days ago", [], { createdAt: iso(72 * HOUR) }, "absent", "⊘ Lost"],
+        [
+            "its task running, though created days ago",
+            [["31036014_2", "R"]],
+            { createdAt: iso(72 * HOUR) },
+            "R",
+            "▶ Running",
+        ],
+        ["no claim ID", [], { claim: null }, null, "▶ Running"],
+        ["a claim newer than the snapshot", [], { submittedAt: iso(-HOUR) }, null, "▶ Running"],
+        ["logs uploaded", [], { status: "failed", hasLogs: true }, null, "✗ Failed"],
+    ])("reads a claimed capsule with %s", (_label, rows, overrides, expectedState, expectedLabel) => {
+        setLiveQueue(liveQueueFromSnapshot(squeueSnapshot(rows)));
+        const run = claimedRun(overrides);
+
+        expect(liveTaskState(run)).toBe(expectedState);
+        expect(runStatusBadge(run).label).toBe(expectedLabel);
+    });
+
+    it("does not call a capsule lost against a stale snapshot, falling back on Stalled after a day", () => {
+        setLiveQueue(liveQueueFromSnapshot(squeueSnapshot([], { takenAt: Date.now() - HOUR })));
+        const run = claimedRun({ createdAt: iso(30 * HOUR), submittedAt: iso(2 * HOUR) });
+
+        expect(isLost(run)).toBe(false);
+        expect(runStatusBadge(run).label).toBe("⚠ Stalled");
+    });
+
+    it("does not call a capsule lost without a snapshot", () => {
+        expect(isLost(claimedRun())).toBe(false);
+    });
+
+    it("names the claimed task in the badge's tooltip", () => {
+        setLiveQueue(liveQueueFromSnapshot(squeueSnapshot([])));
+
+        expect(runStatusBadge(claimedRun()).title).toBe(
+            "Claimed by array task 31036014_2, which is no longer in the queue, and no logs were uploaded"
+        );
+    });
+
+    it("filters lost runs apart from running ones", () => {
+        setLiveQueue(liveQueueFromSnapshot(squeueSnapshot([["31036014_2", "R"]])));
+        const running = claimedRun();
+        const lost = claimedRun({ claim: "31036014_5" });
+
+        expect(applyFilter([running, lost], { status: "lost" })).toEqual([lost]);
+        expect(applyFilter([running, lost], { status: "running" })).toEqual([running]);
+    });
+
+    it("does not offer a lost job as the pending rerun of a failed one", () => {
+        setLiveQueue(liveQueueFromSnapshot(squeueSnapshot([])));
+        const job = (jobId, overrides) => ({
+            jobId,
+            dandisetId: "000001",
+            dandiPath: "a.nwb",
+            pipelineName: "lfp",
+            ...overrides,
+        });
+        const failed = job("job-old", { status: "failed", createdAt: iso(48 * HOUR) });
+        const lost = job("job-new", claimedRun());
+
+        markPendingReruns([failed, lost]);
+
+        expect(failed.pendingRerun).toBe(null);
+    });
+});
+
+describe("fetchQueueState claims", () => {
+    let originalFetch;
+    const STALLED_JOB = { ...SAMPLE_JOB, status: "stalled", job_completion_time: "" };
+    const STALLED_PATHS = [SAMPLE_PATHS[0]];
+    const markerPath = (time) => `${CAPSULE_DIRECTORY}/code/submitted_date-2026+11+30_time-${time}`;
+
+    beforeEach(() => {
+        sessionStorage.clear();
+        originalFetch = global.fetch;
+    });
+
+    afterEach(() => {
+        global.fetch = originalFetch;
+        sessionStorage.clear();
+    });
+
+    // A queue whose manifest also lists the given claim markers, each served
+    // from a blob of its own holding the given text (null: the blob 404s).
+    function installQueueWithMarkers({ jobsTsv, markers }) {
+        const jobsBlobUrl = tableBlobUrl();
+        const pathsBlobUrl = tableBlobUrl();
+        const markerBlobs = markers.map(([path, text]) => [path, tableBlobUrl(), text]);
+        const manifest = JSON.stringify([
+            ...JSON.parse(assetsJsonldManifest({ jobsBlobUrl, pathsBlobUrl })),
+            ...markerBlobs.map(([path, blobUrl]) => ({ path, contentUrl: [blobUrl] })),
+        ]);
+        const { mock } = installQueueTablesFetch({
+            dandisetId: "001697",
+            jobsTsv,
+            pathsTsv: makePathsTsv(STALLED_PATHS),
+            jobsBlobUrl,
+            pathsBlobUrl,
+            manifestBody: manifest,
+        });
+        const tablesFetch = mock.getMockImplementation();
+        mock.mockImplementation(async (url) => {
+            const marker = markerBlobs.find(([, blobUrl]) => blobUrl === String(url));
+            if (marker) return marker[2] === null ? new Response(null, { status: 404 }) : new Response(marker[2]);
+            return tablesFetch(url);
+        });
+        return { mock, markerBlobUrls: markerBlobs.map(([, blobUrl]) => blobUrl) };
+    }
+
+    it("takes the claim from the jobs table's claim column, reading no marker", async () => {
+        const jobsTsv = makeTsv([...JOBS_TSV_FIELD_NAMES, "claim"], [{ ...STALLED_JOB, claim: "31036014_2" }]);
+        const { mock, markerBlobUrls } = installQueueWithMarkers({
+            jobsTsv,
+            markers: [[markerPath("00+18+49"), "31036014_9\n"]],
+        });
+
+        const [entry] = await fetchQueueState();
+
+        expect(entry.claim).toBe("31036014_2");
+        expect(mock.mock.calls.map(([url]) => String(url))).not.toContain(markerBlobUrls[0]);
+    });
+
+    it.each([
+        [
+            "the newest marker's claim",
+            [
+                [markerPath("00+18+49"), "30967995_9\n"],
+                [markerPath("00+23+11"), "31036014_2\n"],
+            ],
+            "31036014_2",
+        ],
+        ["no claim from a marker holding something else", [[markerPath("00+18+49"), "claimed\n"]], null],
+        ["no claim from a marker that cannot be read", [[markerPath("00+18+49"), null]], null],
+        ["no claim without a marker", [], null],
+    ])("falls back on the markers without a claim column, giving %s", async (_label, markers, expected) => {
+        installQueueWithMarkers({ jobsTsv: makeJobsTsv([STALLED_JOB]), markers });
+
+        const [entry] = await fetchQueueState();
+
+        expect(entry.claim).toBe(expected);
+    });
+
+    it("reads no marker of a capsule that already uploaded logs", async () => {
+        const failedJob = { ...STALLED_JOB, status: "failed" };
+        const { mock, markerBlobUrls } = installQueueWithMarkers({
+            jobsTsv: makeJobsTsv([failedJob]),
+            markers: [[markerPath("00+18+49"), "31036014_2\n"]],
+        });
+
+        await fetchQueueState();
+
+        expect(mock.mock.calls.map(([url]) => String(url))).not.toContain(markerBlobUrls[0]);
     });
 });

@@ -21,6 +21,8 @@
     --color-running-bg: rgba(155, 127, 222, 0.1);
     --color-stalled: #e07b3a;
     --color-stalled-bg: rgba(224, 123, 58, 0.1);
+    --color-lost: #c75b8f;
+    --color-lost-bg: rgba(199, 91, 143, 0.1);
     --font-main: "Source Sans 3", -apple-system, sans-serif;
     --radius: 6px;
 }
@@ -42,6 +44,7 @@
     --color-queued-bg: rgba(83, 168, 182, 0.08);
     --color-running-bg: rgba(155, 127, 222, 0.08);
     --color-stalled-bg: rgba(224, 123, 58, 0.08);
+    --color-lost-bg: rgba(199, 91, 143, 0.08);
 }
 
 *,
@@ -1308,6 +1311,10 @@ a.qp-asset-link:hover {
     color: var(--color-stalled);
 }
 
+.stat-lost .stat-value {
+    color: var(--color-lost);
+}
+
 /* ─── Run card ──────────────────────────────────────────────── */
 .run-card {
     background: var(--color-surface);
@@ -1328,6 +1335,10 @@ a.qp-asset-link:hover {
 
 .run-card.status-stalled {
     border-left-color: var(--color-stalled);
+}
+
+.run-card.status-lost {
+    border-left-color: var(--color-lost);
 }
 
 .run-header {
@@ -1370,6 +1381,11 @@ a.qp-asset-link:hover {
 .status-badge.status-stalled {
     background: var(--color-stalled-bg);
     color: var(--color-stalled);
+}
+
+.status-badge.status-lost {
+    background: var(--color-lost-bg);
+    color: var(--color-lost);
 }
 
 .status-badge.status-unknown {
@@ -2313,6 +2329,10 @@ details[open] > .params-summary::before {
     background: var(--color-stalled-bg);
     color: var(--color-stalled);
 }
+.gbadge-lost {
+    background: var(--color-lost-bg);
+    color: var(--color-lost);
+}
 .gbadge-queued {
     background: var(--color-queued-bg);
     color: var(--color-queued);
@@ -2369,6 +2389,10 @@ details[open] > .params-summary::before {
 }
 .run-entry.status-stalled {
     border-left-color: var(--color-stalled);
+}
+
+.run-entry.status-lost {
+    border-left-color: var(--color-lost);
 }
 
 .run-entry-header {

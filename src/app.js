@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.10.0";
+const APP_VERSION = "1.11.0";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -87,6 +87,9 @@ let _filteredRuns = [];
    Hydration mutates these run objects in place, so _filteredRuns and the
    hydration queue share them and re-renders always show the latest data. */
 let _runsInScope = [];
+// The array tasks of the newest squeue snapshot, { takenAt, tasks: Map of
+// "{array job}_{task}" → state code }, or null until one is read.
+let _liveQueue = null;
 /* data-group-key values of tree groups the user has open. Group bodies render
    lazily (only for open groups), so this drives what re-renders materialize. */
 let _openGroupKeys = new Set();
@@ -409,7 +412,7 @@ function markPendingReruns(runs) {
     const pendingByRecording = new Map();
     const recordingKey = (run) => [run.dandisetId, run.dandiPath, run.pipelineName].join("\u0000");
     for (const run of runs) {
-        if (!run.jobId || !run.dandiPath || !isPendingStatus(run.status)) continue;
+        if (!run.jobId || !run.dandiPath || !isPendingStatus(run.status) || isLost(run)) continue;
         const key = recordingKey(run);
         if (!pendingByRecording.has(key)) pendingByRecording.set(key, []);
         pendingByRecording.get(key).push(run);
@@ -435,10 +438,36 @@ function normalizeStatus(status) {
     return status ? String(status).toLowerCase() : null;
 }
 
+// A capsule claimed by an array task that has not uploaded logs yet. Only
+// such a capsule's task can still be in the SLURM queue.
+const isAwaitingLogs = (run) => run.status === "running" && !!run.hasBeenSubmitted && !run.hasLogs && !run.hasOutput;
+
+// What the newest squeue snapshot says of the array task that claimed `run`:
+// its state code ("R", "PD", ...) while the task is listed, "absent" when a
+// fresh snapshot taken after the claim no longer lists it, or null when that
+// cannot be told (no claim ID, no snapshot, or a stale one).
+function liveTaskState(run, now = Date.now()) {
+    if (!_liveQueue || !run.claim || !isAwaitingLogs(run)) return null;
+    if (!(now - _liveQueue.takenAt <= LIVE_QUEUE_STALE_AFTER_MS)) return null;
+    const state = _liveQueue.tasks.get(run.claim);
+    if (state) return state;
+    const claimedAt = Date.parse(run.submittedAt ?? "");
+    if (!Number.isFinite(claimedAt) || _liveQueue.takenAt <= claimedAt) return null;
+    return "absent";
+}
+
+// Claimed, but its task has left the queue without uploading any logs.
+const isLost = (run) => liveTaskState(run) === "absent";
+
+// Running for over a day by its creation time, unless the live queue still
+// lists its task (a capsule can wait days to be claimed) or shows it lost.
 function isStalled(run) {
     if (run.status !== "running" || !run.createdAt) return false;
+    if (liveTaskState(run) !== null) return false;
     return Date.now() - new Date(run.createdAt).getTime() > 24 * 60 * 60 * 1000;
 }
+
+const isRunningNow = (run) => run.status === "running" && !isStalled(run) && !isLost(run);
 
 function applyFilter(runs, filter) {
     const normalizedFilterStatus = normalizeStatus(filter.status);
@@ -463,8 +492,10 @@ function applyFilter(runs, filter) {
         if (filter.assetSize && !matchesAssetSizeExpr(r, filter.assetSize)) return false;
         if (normalizedFilterStatus === "stalled") {
             if (!isStalled(r)) return false;
+        } else if (normalizedFilterStatus === "lost") {
+            if (!isLost(r)) return false;
         } else if (normalizedFilterStatus === "running") {
-            if (String(r.status).toLowerCase() !== "running" || isStalled(r)) return false;
+            if (!isRunningNow(r)) return false;
         } else if (normalizedFilterStatus && String(r.status).toLowerCase() !== normalizedFilterStatus) return false;
         if (filter.failureStep) {
             if (!isFailedStatus(r.status)) return false;
@@ -518,6 +549,7 @@ const STATUS_LABELS = {
     running: "Running",
 
     stalled: "Stalled",
+    lost: "Lost",
 };
 const DECIMAL_DATA_SIZE_UNITS = ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
 const DATA_SIZE_FORMATTER = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
@@ -2053,6 +2085,7 @@ function joinJobsAndPaths(jobRows, pathRows) {
             created_at: row.created_at || null,
             job_submission_time: row.job_submission_time || null,
             job_completion_time: row.job_completion_time || null,
+            claim: row.claim || null,
             run_path: runPath,
             has_code: true,
             has_been_submitted: status !== "pending",
@@ -2092,6 +2125,12 @@ async function fetchDandiText(url, context) {
 // path (see isImmutableBlobUrl) -- only this manifest lookup needs
 // revalidating each session.
 async function resolveAssetBlobUrls(dandisetId, paths) {
+    const assetsByPath = await fetchAssetsByPath(dandisetId);
+    return blobUrlsOf(assetsByPath, dandisetId, paths);
+}
+
+// A Dandiset's draft assets.jsonld, as a map of each asset's path to its entry.
+async function fetchAssetsByPath(dandisetId) {
     const text = await fetchDandiText(assetsJsonldUrl(dandisetId), `asset metadata for Dandiset ${dandisetId}`);
     let assets;
     try {
@@ -2100,16 +2139,60 @@ async function resolveAssetBlobUrls(dandisetId, paths) {
         throw new Error(`Asset metadata for Dandiset ${dandisetId} is not valid JSON.`);
     }
     const assetsByPath = new Map((Array.isArray(assets) ? assets : []).filter((a) => a?.path).map((a) => [a.path, a]));
+    return assetsByPath;
+}
+
+function assetBlobUrl(asset) {
+    const contentUrls = asset?.contentUrl;
+    const blobUrl = (Array.isArray(contentUrls) ? contentUrls : []).find(
+        (u) => typeof u === "string" && u.includes("/blobs/")
+    );
+    return blobUrl ?? null;
+}
+
+function blobUrlsOf(assetsByPath, dandisetId, paths) {
     return paths.map((path) => {
-        const contentUrls = assetsByPath.get(path)?.contentUrl;
-        const blobUrl = (Array.isArray(contentUrls) ? contentUrls : []).find(
-            (u) => typeof u === "string" && u.includes("/blobs/")
-        );
+        const blobUrl = assetBlobUrl(assetsByPath.get(path));
         if (!blobUrl) {
             throw new Error(`${path} not found in Dandiset ${dandisetId}'s asset listing.`);
         }
         return blobUrl;
     });
+}
+
+const CLAIM_ID_PATTERN = /^\d+_\d+$/;
+const CLAIM_MARKER_PATTERN = /^(.+)\/code\/submitted_date-[^/]+$/;
+
+// Fills in the claim ID of each claimed capsule still waiting on its logs
+// from its newest code/submitted_date-* marker, for a jobs table written
+// before it gained a `claim` column. Each marker holds the
+// "{array job}_{task}" ID of the dispatch task that claimed the capsule. A
+// marker that cannot be read leaves its capsule's claim unknown.
+async function fillClaimsFromMarkers(entries, assetsByPath) {
+    const awaiting = entries.filter(
+        (entry) => !entry.claim && entry.run_path && entry.has_been_submitted && !entry.has_logs && !entry.has_output
+    );
+    if (awaiting.length === 0) return entries;
+    const newestMarkerByCapsule = new Map();
+    for (const path of assetsByPath.keys()) {
+        const capsulePath = CLAIM_MARKER_PATTERN.exec(path)?.[1];
+        if (!capsulePath) continue;
+        const newest = newestMarkerByCapsule.get(capsulePath);
+        if (!newest || path > newest) newestMarkerByCapsule.set(capsulePath, path);
+    }
+    await Promise.all(
+        awaiting.map(async (entry) => {
+            const blobUrl = assetBlobUrl(assetsByPath.get(newestMarkerByCapsule.get(entry.run_path)));
+            if (!blobUrl) return;
+            try {
+                const claim = (await fetchDandiText(blobUrl, "a claim marker")).trim();
+                if (CLAIM_ID_PATTERN.test(claim)) entry.claim = claim;
+            } catch {
+                /* the claim stays unknown */
+            }
+        })
+    );
+    return entries;
 }
 
 // Fetch a Dandiset's `derivatives/jobs.tsv` and `derivatives/paths.tsv` and
@@ -2118,7 +2201,8 @@ async function resolveAssetBlobUrls(dandisetId, paths) {
 // archive Dandiset's tables).
 async function fetchQueueState(options = {}) {
     const { dandisetId = DERIVATIVES_DANDISET_ID } = options;
-    const [jobsBlobUrl, pathsBlobUrl] = await resolveAssetBlobUrls(dandisetId, [
+    const assetsByPath = await fetchAssetsByPath(dandisetId);
+    const [jobsBlobUrl, pathsBlobUrl] = blobUrlsOf(assetsByPath, dandisetId, [
         JOBS_TSV_RELATIVE_PATH,
         PATHS_TSV_RELATIVE_PATH,
     ]);
@@ -2126,7 +2210,13 @@ async function fetchQueueState(options = {}) {
         fetchDandiText(jobsBlobUrl, "the jobs table"),
         fetchDandiText(pathsBlobUrl, "the paths table"),
     ]);
-    return joinJobsAndPaths(parseTsvRecords(jobsText), parseTsvRecords(pathsText));
+    const jobRows = parseTsvRecords(jobsText);
+    const entries = joinJobsAndPaths(jobRows, parseTsvRecords(pathsText));
+    // Tables from dandi-compute-core 0.12.16 on carry each claim themselves.
+    const hasClaimColumn = jobRows.length > 0 && "claim" in jobRows[0];
+    if (hasClaimColumn) return entries;
+    const entriesWithClaims = await fillClaimsFromMarkers(entries, assetsByPath);
+    return entriesWithClaims;
 }
 
 // Fetch the archived failing runs from the archive Dandiset's jobs.tsv and
@@ -2405,6 +2495,8 @@ function parseQueueEntries(entries) {
             inSourcedata: String(entry.dandi_path ?? "").startsWith("sourcedata/"),
             assetSizeBytes: normalizeByteCount(entry.asset_size_bytes ?? entry.asset_bytes ?? entry.bytes),
             createdAt,
+            submittedAt: entry.job_submission_time ?? null,
+            claim: entry.claim ?? null,
             runDate: createdAt ?? entry.date ?? null,
         };
     });
@@ -2631,8 +2723,9 @@ function renderSummary(runs) {
     const failed = runs.filter((r) => r.status === "failed").length;
     const queued = runs.filter((r) => r.status === "queued").length;
     const stalled = runs.filter(isStalled).length;
-    const running = runs.filter((r) => r.status === "running" && !isStalled(r)).length;
-    const unknown = total - success - failed - queued - running - stalled;
+    const lost = runs.filter(isLost).length;
+    const running = runs.filter(isRunningNow).length;
+    const unknown = total - success - failed - queued - running - stalled - lost;
     const successfulRuns = runs.filter((run) => run.status === "success");
     const runsWithKnownByteCounts = successfulRuns.filter((run) => runByteCount(run) !== null).length;
     const totalBytes = sumRunByteCounts(successfulRuns);
@@ -2648,6 +2741,7 @@ function renderSummary(runs) {
     const failedHref = narrowUrl({ ...filterNarrowParams(filter, ["status"]), status: "failed" });
     const runningHref = narrowUrl({ ...filterNarrowParams(filter, ["status"]), status: "running" });
     const stalledHref = narrowUrl({ ...filterNarrowParams(filter, ["status"]), status: "stalled" });
+    const lostHref = narrowUrl({ ...filterNarrowParams(filter, ["status"]), status: "lost" });
 
     document.getElementById("summary").innerHTML = `
         <div class="summary-stats">
@@ -2668,6 +2762,14 @@ function renderSummary(runs) {
                     ? `<a class="stat-item stat-stalled" href="${e(stalledHref)}" title="Show only stalled runs (running for more than 24 hours)">
                 <span class="stat-value">⚠ ${stalled}</span>
                 <span class="stat-label">Stalled</span>
+            </a>`
+                    : ""
+            }
+            ${
+                !isArchive && lost
+                    ? `<a class="stat-item stat-lost" href="${e(lostHref)}" title="Show only lost runs (claimed, but their task left the queue without uploading logs)">
+                <span class="stat-value">${lost}</span>
+                <span class="stat-label">Lost</span>
             </a>`
                     : ""
             }
@@ -3039,6 +3141,8 @@ const MONITOR_RECORD_PATTERN = /^\d{2}\/(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{
 const SQUEUE_POLL_INTERVAL_MS = 60 * 1000;
 // Three missed 5-minute snapshots mark the view stale.
 const SQUEUE_STALE_AFTER_MS = 15 * 60 * 1000;
+// A capsule is called lost only against a snapshot that is not stale.
+const LIVE_QUEUE_STALE_AFTER_MS = SQUEUE_STALE_AFTER_MS;
 /* The disk usage snapshot (launcher/disk.sh in dandi-compute-runner) is taken
    every 30 minutes: `df` for the DANDI project directories, on space and,
    in newer snapshots, on inodes, then the home directory's quota report (ORCD's ~/orcd/.quota, the one shown at login),
@@ -3235,6 +3339,73 @@ function summarizeSqueueJobs(stdout) {
         jobs: lines.length - 1,
         states: [...states].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b)),
     };
+}
+
+// Each array task in squeue's table, keyed "{array job}_{task}", mapped to its
+// state code. squeue folds pending tasks into one row such as "123_[4-9,12%2]"
+// unless told not to, so those ranges are expanded. Null when the output does
+// not parse as a table with JOBID and ST columns.
+function squeueArrayTaskStates(stdout) {
+    const text = squeueScreenText(stdout ?? "");
+    const table = text ? parseSqueueTable(text) : null;
+    if (!table) return null;
+    const idColumn = table.columns.findIndex(({ label }) => label === "JOBID");
+    const stateColumn = table.columns.findIndex(({ label }) => label === "ST" || label === "STATE");
+    if (idColumn < 0 || stateColumn < 0) return null;
+    const tasks = new Map();
+    for (const row of table.rows) {
+        const match = /^(\d+)_(?:(\d+)|\[([^\]]*)\])$/.exec(row[idColumn]);
+        if (!match) continue;
+        const [, arrayJob, task, ranges] = match;
+        const state = row[stateColumn];
+        if (task !== undefined) {
+            tasks.set(`${arrayJob}_${task}`, state);
+            continue;
+        }
+        for (const part of ranges.split("%")[0].split(",")) {
+            const range = /^(\d+)(?:-(\d+)(?::(\d+))?)?$/.exec(part);
+            if (!range) continue;
+            const first = Number(range[1]);
+            const last = range[2] === undefined ? first : Number(range[2]);
+            const step = Number(range[3] ?? 1) || 1;
+            for (let n = first; n <= last; n += step) tasks.set(`${arrayJob}_${n}`, state);
+        }
+    }
+    return tasks;
+}
+
+// The live queue an squeue snapshot shows, or null when it cannot be relied
+// on to say a task is gone (no snapshot, squeue failed, unreadable output).
+function liveQueueFromSnapshot(snapshot) {
+    if (!snapshot || !Number.isFinite(snapshot.takenAt)) return null;
+    if (snapshot.exitStatus && snapshot.exitStatus !== "0") return null;
+    const tasks = squeueArrayTaskStates(snapshot.stdout);
+    const liveQueue = tasks ? { takenAt: snapshot.takenAt, tasks } : null;
+    return liveQueue;
+}
+
+const liveQueueSignature = (runs) => runs.map((run) => liveTaskState(run) ?? "").join("\n");
+
+// Takes in a new live queue and redraws the loaded jobs when it changes what
+// any of them shows (Running, Lost, Stalled, or its task's state).
+function setLiveQueue(liveQueue) {
+    const before = liveQueueSignature(_runsInScope);
+    _liveQueue = liveQueue;
+    if (_activeFilterKey === null || liveQueueSignature(_runsInScope) === before) return;
+    markPendingReruns(_runsInScope);
+    const filter = parseFilter();
+    const isFiltered = isFilterActive(filter);
+    _filteredRuns = applyFilter(_runsInScope, filter);
+    if (isFiltered && _filteredRuns.length === 0) {
+        showNoMatches();
+    } else {
+        rerenderRunsPreservingState();
+        initLayoutToggle();
+        document.getElementById("error").style.display = "none";
+        showResults();
+    }
+    renderSummary(isFiltered ? _filteredRuns : _runsInScope);
+    renderFilterBanner(filter, _runsInScope);
 }
 
 function formatSnapshotAge(ms) {
@@ -4383,7 +4554,18 @@ function renderDiskMonitor({ snapshot, error = null, extra = undefined } = {}, n
 // each snapshot load into `state.extra`, keeping its last good result if a
 // later load fails; `handleClick(event)` returns the selector of the control
 // to focus once redrawn, or null to ignore the click; `reset()` runs on stop.
-function createMonitorWidget({ kind, name, elementId, ariaLabel, render, pollIntervalMs, extra = null }) {
+// `onSnapshot(snapshot)`, when given, is handed each snapshot loaded (null
+// when there is none).
+function createMonitorWidget({
+    kind,
+    name,
+    elementId,
+    ariaLabel,
+    render,
+    pollIntervalMs,
+    extra = null,
+    onSnapshot = null,
+}) {
     let state = { snapshot: undefined, error: null, extra: undefined };
     let options = {};
     let refreshing = null; // the load in flight, so polls never overlap
@@ -4437,6 +4619,7 @@ function createMonitorWidget({ kind, name, elementId, ariaLabel, render, pollInt
                     error: `Could not load the latest ${name} snapshot: ${err.message || err}`,
                 };
             }
+            if (!state.error) onSnapshot?.(state.snapshot);
             const loaded = await extraLoad;
             if (extra)
                 state.extra = loaded?.error && state.extra?.spec ? { ...state.extra, error: loaded.error } : loaded;
@@ -4483,6 +4666,7 @@ const squeueMonitor = createMonitorWidget({
     ariaLabel: "Latest squeue snapshot from MIT Engaging",
     render: renderSqueueMonitor,
     pollIntervalMs: SQUEUE_POLL_INTERVAL_MS,
+    onSnapshot: (snapshot) => setLiveQueue(liveQueueFromSnapshot(snapshot)),
 });
 const blobHeadMoves = createBlobHeadMoves();
 const diskMonitor = createMonitorWidget({
@@ -4504,6 +4688,7 @@ const refreshDiskMonitor = () => diskMonitor.refresh();
 // Stop every monitor and forget the branch listing (tests).
 function stopMonitors() {
     squeueMonitor.stop();
+    _liveQueue = null;
     diskMonitor.stop();
     queueHistory.stop();
     _newestMonitorBranch.clear();
@@ -5286,32 +5471,28 @@ function neurosiftDandisetUrl(dandisetId) {
     return `https://neurosift.app/dandiset/${encodeURIComponent(dandisetId)}`;
 }
 
+// A job card's status badge: its class, label and, for a claimed capsule the
+// live queue can speak to, a tooltip naming its array task.
+function runStatusBadge(run) {
+    if (run.status === "success") return { className: "status-success", label: "✓ Success", title: null };
+    if (run.status === "failed") return { className: "status-failed", label: "✗ Failed", title: null };
+    const taskState = liveTaskState(run);
+    if (taskState === "absent") {
+        const title = `Claimed by array task ${run.claim}, which is no longer in the queue, and no logs were uploaded`;
+        return { className: "status-lost", label: "⊘ Lost", title };
+    }
+    if (isStalled(run)) return { className: "status-stalled", label: "⚠ Stalled", title: null };
+    if (run.status === "running") {
+        const stateName = taskState ? (SLURM_STATE_NAMES[taskState] ?? taskState) : null;
+        const title = stateName ? `Array task ${run.claim} is ${stateName} in the live queue` : null;
+        return { className: "status-running", label: "▶ Running", title };
+    }
+    if (run.status === "queued") return { className: "status-queued", label: "⧗ Queued", title: null };
+    return { className: "status-unknown", label: "? Unknown", title: null };
+}
+
 function renderRunEntry(run) {
-    const stalled = isStalled(run);
-    const sc =
-        run.status === "success"
-            ? "status-success"
-            : run.status === "failed"
-              ? "status-failed"
-              : stalled
-                ? "status-stalled"
-                : run.status === "running"
-                  ? "status-running"
-                  : run.status === "queued"
-                    ? "status-queued"
-                    : "status-unknown";
-    const slbl =
-        run.status === "success"
-            ? "✓ Success"
-            : run.status === "failed"
-              ? "✗ Failed"
-              : stalled
-                ? "⚠ Stalled"
-                : run.status === "running"
-                  ? "▶ Running"
-                  : run.status === "queued"
-                    ? "⧗ Queued"
-                    : "? Unknown";
+    const { className: sc, label: slbl, title: stitle } = runStatusBadge(run);
 
     // Log files present for this run, sourced from the S3 blob map (run.logFiles).
     const { inlineLogs, buttonLogs } = splitRunLogFiles(run);
@@ -5329,7 +5510,7 @@ function renderRunEntry(run) {
     return `
 <div class="run-entry ${sc}" data-run-key="${e(run.path)}">
     <div class="run-entry-header">
-        <span class="status-badge ${sc}${run.statusProvisional ? " status-provisional" : ""}"${run.statusProvisional ? ' title="Pass/fail pending trace confirmation"' : ""}>${slbl}</span>
+        <span class="status-badge ${sc}${run.statusProvisional ? " status-provisional" : ""}"${run.statusProvisional ? ' title="Pass/fail pending trace confirmation"' : stitle ? ` title="${e(stitle)}"` : ""}>${slbl}</span>
         ${renderRunTags(run)}
         ${run.runDate ? `<span class="run-date">${e(run.runDate)}</span><span class="run-sep">·</span>` : ""}
         ${run.paramsProfile ? `<span class="run-sep">·</span><span class="run-params">${renderRegistryLink("Params", run.paramsProfile, PARAMS_REGISTRY, "params")}</span>` : ""}
@@ -6386,8 +6567,9 @@ function renderGroupBadges(runs) {
     const f = runs.filter((r) => r.status === "failed").length;
     const q = runs.filter((r) => r.status === "queued").length;
     const st = runs.filter(isStalled).length;
-    const r = runs.filter((run) => run.status === "running" && !isStalled(run)).length;
-    const u = runs.length - s - f - q - st - r;
+    const l = runs.filter(isLost).length;
+    const r = runs.filter(isRunningNow).length;
+    const u = runs.length - s - f - q - st - l - r;
     const runsWithKnownByteCounts = runs.filter((run) => runByteCount(run) !== null).length;
     const totalBytes = sumRunByteCounts(runs);
     // A success count is provisional while any counted run's trace could still
@@ -6408,6 +6590,10 @@ function renderGroupBadges(runs) {
     if (st)
         parts.push(
             `<span class="gbadge gbadge-stalled" title="${st} stalled run${st !== 1 ? "s" : ""} (running for more than 24 hours)">${st}&thinsp;⚠</span>`
+        );
+    if (l)
+        parts.push(
+            `<span class="gbadge gbadge-lost" title="${l} lost run${l !== 1 ? "s" : ""} (task left the queue without uploading logs)">${l}&thinsp;⊘</span>`
         );
     if (s)
         parts.push(
@@ -7345,31 +7531,7 @@ function renderParamsGroup(paramsProfile, configHash, runs) {
 
 /* ─── Flat view rendering ───────────────────────────────────── */
 function renderFlatRunEntry(run) {
-    const stalled = isStalled(run);
-    const sc =
-        run.status === "success"
-            ? "status-success"
-            : run.status === "failed"
-              ? "status-failed"
-              : stalled
-                ? "status-stalled"
-                : run.status === "running"
-                  ? "status-running"
-                  : run.status === "queued"
-                    ? "status-queued"
-                    : "status-unknown";
-    const slbl =
-        run.status === "success"
-            ? "✓ Success"
-            : run.status === "failed"
-              ? "✗ Failed"
-              : stalled
-                ? "⚠ Stalled"
-                : run.status === "running"
-                  ? "▶ Running"
-                  : run.status === "queued"
-                    ? "⧗ Queued"
-                    : "? Unknown";
+    const { className: sc, label: slbl, title: stitle } = runStatusBadge(run);
 
     const { inlineLogs, buttonLogs } = splitRunLogFiles(run);
     const hasLogs = buttonLogs.length > 0;
@@ -7399,7 +7561,7 @@ function renderFlatRunEntry(run) {
 <div class="run-entry flat-run-entry ${sc}" data-run-key="${e(run.path)}">
     <div class="run-entry-header flat-run-header">
         <a class="dandi-view-link" href="${dandiBaseUrl(run.dandisetId)}/dandiset/${e(run.dandisetId)}" target="_blank" rel="noopener">${DANDI_ICON_HTML}Sourcedata&nbsp;↖</a>
-        <span class="status-badge ${sc}${run.statusProvisional ? " status-provisional" : ""}"${run.statusProvisional ? ' title="Pass/fail pending trace confirmation"' : ""}>${slbl}</span>
+        <span class="status-badge ${sc}${run.statusProvisional ? " status-provisional" : ""}"${run.statusProvisional ? ' title="Pass/fail pending trace confirmation"' : stitle ? ` title="${e(stitle)}"` : ""}>${slbl}</span>
         ${renderRunTags(run)}
         <span class="flat-run-context">
             <a class="flat-ctx-link" href="${e(neurosiftDandisetUrl(run.dandisetId))}" target="_blank" rel="noopener">${NEUROSIFT_ICON_HTML}Dandiset&nbsp;${e(run.dandisetId)}</a>
@@ -10259,6 +10421,12 @@ if (typeof module !== "undefined" && module.exports) {
         renderStatusPage,
         stopMonitors,
         summarizeSqueueJobs,
+        squeueArrayTaskStates,
+        liveQueueFromSnapshot,
+        setLiveQueue,
+        liveTaskState,
+        isLost,
+        runStatusBadge,
         archiveStateCacheKey,
         fetchSlurmLogs,
         fetchVisualizationData,
