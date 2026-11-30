@@ -2963,6 +2963,11 @@ a.prov-hash-link:hover {
     --tag-on-color: #1a1a2e;
 }
 
+.run-tag-rerun {
+    --tag-color: #8e6fd8;
+    --tag-on-color: #ffffff;
+}
+
 /* A tag that only informs, with no search term behind it. */
 .run-tag-static {
     cursor: default;

@@ -394,6 +394,31 @@ function buildInitialRun(run) {
     };
 }
 
+const isPendingStatus = (status) => status === "queued" || status === "running";
+
+// Points each job at the newest later job for the same recording and pipeline
+// that is still queued or running, so a failed card can say it will be rerun.
+// Statuses here are the flag-derived ones, which pending jobs keep (they have
+// no trace to refine them).
+function markPendingReruns(runs) {
+    const pendingByRecording = new Map();
+    const recordingKey = (run) => [run.dandisetId, run.dandiPath, run.pipelineName].join("\u0000");
+    for (const run of runs) {
+        if (!run.jobId || !run.dandiPath || !isPendingStatus(run.status)) continue;
+        const key = recordingKey(run);
+        if (!pendingByRecording.has(key)) pendingByRecording.set(key, []);
+        pendingByRecording.get(key).push(run);
+    }
+    for (const run of runs) {
+        const later = (pendingByRecording.get(recordingKey(run)) ?? []).filter(
+            (candidate) => candidate !== run && String(candidate.createdAt ?? "") > String(run.createdAt ?? "")
+        );
+        const newest = later.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+        run.pendingRerun = newest ? { jobId: newest.jobId, stalled: isStalled(newest) } : null;
+    }
+    return runs;
+}
+
 // Job capsules are identified by their job id. Runs from before job ids were
 // introduced carry an attempt number instead.
 function runIdentityLabel(run) {
@@ -1517,9 +1542,10 @@ function pipelineTagClass(name) {
 // The tags on a job card, reading "key | value" like the tags on the
 // CodyCBakerPhD/website record cards. Each links to the current search with its
 // term toggled (so it applies in place, or opens in a new tab on a modified
-// click). One names the job's pipeline, and one marks steps that ran out of memory.
+// click). One names the job's pipeline, one marks steps that ran out of memory,
+// and one links a failed job to its pending rerun.
 function renderRunTags(run) {
-    const tags = [renderPipelineTag(run), renderMemoryTag(run)].join("");
+    const tags = [renderPipelineTag(run), renderMemoryTag(run), renderRerunTag(run)].join("");
     return tags;
 }
 
@@ -1532,6 +1558,16 @@ function renderPipelineTag(run) {
     if (!active) params.pipeline = name;
     const title = active ? `Stop filtering by pipeline:${name}` : `Show only ${name} jobs`;
     return `<a class="run-tag run-tag-pipeline ${pipelineTagClass(name)}${active ? " run-tag-active" : ""}" href="${e(narrowUrl(params))}" title="${e(title)}"><span class="run-tag-key">pipeline</span><span class="run-tag-value">${e(name)}</span></a>`;
+}
+
+// A failed job with a later job for the same recording still waiting or
+// running links to that job.
+function renderRerunTag(run) {
+    if (!isFailedStatus(run.status) || !run.pendingRerun) return "";
+    const { jobId, stalled } = run.pendingRerun;
+    const state = stalled ? "stalled" : "pending";
+    const title = `Show ${jobId}, a later job for this recording that hasn't finished`;
+    return `<a class="run-tag run-tag-rerun" href="${e(narrowUrl({ text: jobId }))}" title="${e(title)}"><span class="run-tag-key">rerun</span><span class="run-tag-value">${state}</span></a>`;
 }
 
 // A failed job whose last attempt at a step ran out of memory links to the
@@ -9126,7 +9162,7 @@ async function loadQueueData() {
         // from each entry's output_paths map. The per-run blob artifacts
         // (trace, dataset_description, quality_control, visualization_output)
         // hydrate in the background after render — see startHydration below.
-        const initialRuns = runs.map(buildInitialRun);
+        const initialRuns = markPendingReruns(runs.map(buildInitialRun));
 
         // Params/config alias resolution (filtering, registry links) needs the
         // registries from here on.
@@ -9688,7 +9724,7 @@ async function loadIssuesData() {
             })
         );
         await registriesReady;
-        const allRuns = states.flat().map(buildInitialRun);
+        const allRuns = markPendingReruns(states.flat().map(buildInitialRun));
         // Same scope as the dashboard: internal test runs stay out of the main
         // queue's failures; the archive is shown as-is.
         const failedRuns = allRuns.filter(
@@ -9892,6 +9928,7 @@ if (typeof module !== "undefined" && module.exports) {
         searchTextToUrl,
         blobMemoryCacheStats,
         buildInitialRun,
+        markPendingReruns,
         buildRunPath,
         cachedFetch,
         cancelHydration,

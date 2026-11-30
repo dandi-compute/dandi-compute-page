@@ -7,6 +7,7 @@ const {
     parseSearchTerms,
     pipelineDisplayName,
     renderRunTags,
+    markPendingReruns,
     searchTermsToParams,
     buildInitialRun,
     buildRunPath,
@@ -570,6 +571,56 @@ describe("app unit behavior", () => {
         ["a failure in another category", { status: "failed", failureStep: "pre-processing" }],
     ])("leaves %s untagged", (_label, run) => {
         expect(renderRunTags(run)).toBe("");
+    });
+
+    describe("markPendingReruns", () => {
+        const hoursAgo = (hours) => new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
+        const job = (jobId, status, createdAt, overrides = {}) => ({
+            jobId,
+            status,
+            createdAt,
+            dandisetId: "001275",
+            dandiPath: "sub-a/sub-a_ecephys.nwb",
+            pipelineName: "aind+ephys",
+            ...overrides,
+        });
+
+        it.each([
+            ["a later queued job", [job("new", "queued", hoursAgo(1))], { jobId: "new", stalled: false }],
+            ["a later job running past a day", [job("new", "running", hoursAgo(30))], { jobId: "new", stalled: true }],
+            [
+                "the newest of several later jobs",
+                [job("mid", "queued", hoursAgo(10)), job("new", "queued", hoursAgo(1))],
+                { jobId: "new", stalled: false },
+            ],
+            ["only an earlier queued job", [job("old", "queued", hoursAgo(100))], null],
+            ["a later job that also failed", [job("new", "failed", hoursAgo(1))], null],
+            [
+                "a later job for another recording",
+                [job("new", "queued", hoursAgo(1), { dandiPath: "sub-b/x.nwb" })],
+                null,
+            ],
+            ["a later job for another pipeline", [job("new", "queued", hoursAgo(1), { pipelineName: "lfp" })], null],
+        ])("links a failed job to %s", (_label, others, expectedRerun) => {
+            const failed = job("old-failed", "failed", hoursAgo(48));
+            markPendingReruns([failed, ...others]);
+            expect(failed.pendingRerun).toEqual(expectedRerun);
+        });
+    });
+
+    it.each([
+        ["a pending rerun", { jobId: "job-new", stalled: false }, "pending"],
+        ["a stalled rerun", { jobId: "job-new", stalled: true }, "stalled"],
+    ])("tags a failed job with %s", (_label, pendingRerun, expectedValue) => {
+        const host = document.createElement("div");
+        host.innerHTML = renderRunTags({ status: "failed", failureStep: "other", pendingRerun });
+        const tag = host.querySelector(".run-tag-rerun");
+        expect(tag.querySelector(".run-tag-value").textContent).toBe(expectedValue);
+        expect(new URL(tag.href, "http://x/").searchParams.get("q")).toBe("job-new");
+    });
+
+    it("doesn't tag a successful job with a rerun", () => {
+        expect(renderRunTags({ status: "success", pendingRerun: { jobId: "job-new", stalled: false } })).toBe("");
     });
 
     it("derives run failure step priority from failed tasks", () => {
