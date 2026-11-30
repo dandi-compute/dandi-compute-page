@@ -1282,6 +1282,15 @@ a.qp-asset-link:hover {
     margin-top: 4px;
 }
 
+/* Counts a trace could still change, until every successful run is confirmed. */
+.summary-provisional .stat-value,
+.status-provisional {
+    opacity: 0.55;
+}
+.stat-confirming .stat-value {
+    color: var(--color-text-secondary);
+}
+
 .stat-success .stat-value {
     color: var(--color-success);
 }

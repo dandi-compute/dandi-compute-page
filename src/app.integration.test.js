@@ -131,6 +131,28 @@ describe("app integration behavior", () => {
         expect(document.getElementById("summary").innerHTML).not.toContain("30 B");
     });
 
+    it("marks the summary provisional while successful runs await their trace", () => {
+        renderSummary([
+            { status: "success", assetSizeBytes: 10, statusProvisional: true },
+            { status: "success", assetSizeBytes: 10, statusProvisional: false },
+            { status: "failed" },
+        ]);
+
+        const summary = document.getElementById("summary");
+        expect(summary.querySelector(".stat-success").className).toContain("summary-provisional");
+        expect(summary.querySelector(".stat-failed").className).toContain("summary-provisional");
+        expect(summary.querySelector(".stat-bytes").className).toContain("summary-provisional");
+        expect(summary.querySelector(".stat-confirming .stat-value").textContent).toBe("1");
+    });
+
+    it("shows a settled summary once every successful run is confirmed", () => {
+        renderSummary([{ status: "success", assetSizeBytes: 10, statusProvisional: false }, { status: "failed" }]);
+
+        const summary = document.getElementById("summary");
+        expect(summary.querySelector(".summary-provisional")).toBeNull();
+        expect(summary.querySelector(".stat-confirming")).toBeNull();
+    });
+
     it("hides summary DATA PROCESSED when only failed runs have byte metadata", () => {
         renderSummary([
             { status: "failed", assetSizeBytes: 20 },
