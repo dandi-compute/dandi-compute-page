@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.8.0";
+const APP_VERSION = "1.9.0";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -5608,6 +5608,7 @@ function renderLogSection(run, logFiles) {
         <span class="count-badge">${logFiles.length}</span>
     </summary>
     <div class="log-links">${buttons}</div>
+    ${isFailedStatus(run.status) && issueLogForRun(run) ? renderRunIssueSlot(run) : ""}
 </details>`;
 }
 
@@ -8803,6 +8804,7 @@ function initHydrationPromotion() {
             const card = details.closest("[data-run-key]");
             // A card section opened: full promotion, including detail + QC.
             if (card) prioritizeRun(card.dataset.runKey, { reveal: true });
+            if (card && details.dataset.section === "logs") revealRunIssue(card.dataset.runKey);
         },
         true
     );
@@ -9271,6 +9273,10 @@ let _issuesIdleResolvers = [];
 let _issuesState = null;
 let _openIssueKeys = new Set();
 let _issuesToggleInit = false;
+// The group named by the page's `issue` param (a signature, as job cards link
+// to it): opened, highlighted, and scrolled to once it appears.
+let _focusedIssueKey = null;
+let _focusedIssueScrolled = false;
 
 // Pick the one line of a stderr/stdout tail that best names the failure.
 function pickKeyErrorLine(lines) {
@@ -9565,7 +9571,12 @@ function renderIssueJobsTable(group) {
 </table></div>`;
 }
 
-function renderIssueGroup(group, rank, scannedTotal, maxCount, filter) {
+// `options.embedded` renders the group inside a job card's logs section: no
+// Source chip (the card's page has one source), and its open state is kept by
+// the card's own section bookkeeping. `options.provisional` marks a count that
+// is still growing while other jobs' logs are read.
+function renderIssueGroup(group, rank, scannedTotal, maxCount, filter, options = {}) {
+    const { embedded = false, provisional = false } = options;
     const share = scannedTotal ? Math.round((group.count / scannedTotal) * 100) : 0;
     const width = maxCount ? Math.max(2, Math.round((group.count / maxCount) * 100)) : 0;
     const title = group.signature ?? "No error details found in the job's logs";
@@ -9584,12 +9595,14 @@ function renderIssueGroup(group, rank, scannedTotal, maxCount, filter) {
         renderIssueChips("Version", sortedCounts(group.versions), (version) =>
             narrowUrl({ ...filterNarrowParams(filter), pipelineVersion: version })
         ),
-        renderIssueChips(
-            "Source",
-            sortedCounts(group.sources),
-            (source) => narrowUrl({ ...filterNarrowParams(filter), source }),
-            (source) => ISSUE_SOURCE_LABELS[source] ?? source
-        ),
+        embedded
+            ? ""
+            : renderIssueChips(
+                  "Source",
+                  sortedCounts(group.sources),
+                  (source) => narrowUrl({ ...filterNarrowParams(filter), source }),
+                  (source) => ISSUE_SOURCE_LABELS[source] ?? source
+              ),
         renderIssueChips("Dandiset", sortedCounts(group.dandisets).slice(0, 8), (dandisetId) =>
             narrowUrl({ ...filterNarrowParams(filter, ["subject", "session"]), dandiset: dandisetId })
         ),
@@ -9598,12 +9611,19 @@ function renderIssueGroup(group, rank, scannedTotal, maxCount, filter) {
         group.firstSeen || group.lastSeen
             ? `<span class="issue-seen">${e(formatIssueDate(group.firstSeen))}${group.firstSeen !== group.lastSeen ? ` → ${e(formatIssueDate(group.lastSeen))}` : ""}</span>`
             : "";
-    const open = _openIssueKeys.has(group.key) ? " open" : "";
-    return `<li class="issue-group${group.signature === null ? " issue-group-nodetails" : ""}">
-<details class="issue-details" data-issue-key="${e(group.key)}"${open}>
+    const open = !embedded && _openIssueKeys.has(group.key) ? " open" : "";
+    const focused = !embedded && group.key === _focusedIssueKey ? " issue-group-focused" : "";
+    const countValue = provisional ? `≥${group.count}` : String(group.count);
+    const countLabel = `${group.count === 1 ? "job" : "jobs"}${provisional ? " so far" : ` · ${share}%`}`;
+    // Rendered into markup: coerce to an integer first.
+    const rankNumber = Math.max(0, Math.trunc(Number(rank)) || 0);
+    const rankHtml = rankNumber ? `<span class="issue-rank">#${rankNumber}</span>` : "";
+    const sectionAttr = embedded ? ' data-section="issue"' : "";
+    return `<li class="issue-group${group.signature === null ? " issue-group-nodetails" : ""}${focused}">
+<details class="issue-details" data-issue-key="${e(group.key)}"${sectionAttr}${open}>
     <summary class="issue-summary">
-        <span class="issue-rank">#${rank}</span>
-        <span class="issue-count"><span class="issue-count-value">${group.count}</span><span class="issue-count-label">${group.count === 1 ? "job" : "jobs"} · ${share}%</span></span>
+        ${rankHtml}
+        <span class="issue-count${provisional ? " issue-count-provisional" : ""}"><span class="issue-count-value">${e(countValue)}</span><span class="issue-count-label">${e(countLabel)}</span></span>
         <span class="issue-main">
             <code class="issue-message">${e(title)}</code>
             <span class="issue-bar" aria-hidden="true"><span class="issue-bar-fill" style="width: ${width}%"></span></span>
@@ -9658,7 +9678,8 @@ function renderIssuesPage(state) {
     const list = groups.length
         ? `<ol class="issue-list">${groups.map((group, i) => renderIssueGroup(group, i + 1, scannedRuns.length, maxCount, filter)).join("")}</ol>`
         : `<p class="issue-empty">${done ? "No failed jobs match the current filter." : "Scanning failed jobs' logs…"}</p>`;
-    document.getElementById("runs").innerHTML = `<section class="issues-page">
+    const runsEl = document.getElementById("runs");
+    runsEl.innerHTML = `<section class="issues-page">
     <p class="issue-intro">Failed jobs grouped by the error that ended them. Each group's message is normalized (paths, ids, hashes, and numbers collapsed); expand a group for the affected jobs and their logs.${
         done
             ? ""
@@ -9666,6 +9687,27 @@ function renderIssuesPage(state) {
     }</p>
     ${list}
 </section>`;
+    scrollToFocusedIssue(runsEl);
+}
+
+function scrollToFocusedIssue(container) {
+    if (_focusedIssueKey === null || _focusedIssueScrolled) return;
+    const details = [...container.querySelectorAll(".issue-details")].find(
+        (el) => el.dataset.issueKey === _focusedIssueKey
+    );
+    if (!details) return;
+    _focusedIssueScrolled = true;
+    details.scrollIntoView?.({ block: "start" });
+}
+
+// Link to the Common Issues page opened at one signature's group, from the
+// same source as the job (whose card counted its peers in that source only).
+function issuesPageHref(signature, source) {
+    const sp = new URLSearchParams();
+    sp.set("view", "issues");
+    if (source) sp.set("source", source);
+    sp.set("issue", signature);
+    return `?${sp.toString()}`;
 }
 
 function scheduleIssuesRender() {
@@ -9711,6 +9753,9 @@ async function loadIssuesData() {
     _issuesState = null;
     _activeFilterKey = null; // filter changes reload the page (no in-page navigation here)
     initIssueToggles();
+    _focusedIssueKey = new URLSearchParams(window.location.search).get("issue");
+    _focusedIssueScrolled = false;
+    if (_focusedIssueKey !== null) _openIssueKeys.add(_focusedIssueKey);
 
     try {
         const registriesReady = ensureRegistriesLoaded();
@@ -9770,6 +9815,192 @@ async function loadIssuesData() {
         showError(err.message || "An unexpected error occurred.");
         for (const resolve of _issuesIdleResolvers.splice(0)) resolve();
     }
+}
+
+/* ─── Common issue on a failed job's card ───────────────────── */
+// Opening a failed job's Logs section reads its terminal error the way the
+// Common Issues page does and, when other failed jobs in view share the
+// signature, shows that page's card for the group. Counting the peers needs
+// their records too: cached ones are used at once, and the rest are read by a
+// background scan of the failed jobs in view (the opened job first, then those
+// matching the filter), started only by that first open.
+const COMMON_ISSUE_MIN_JOBS = 2;
+
+let _runIssueScan = null;
+let _runIssueRefreshTimer = null;
+let _runIssueIdleResolvers = [];
+
+function runIssueSource() {
+    return _viewMode === "archive" ? "archive" : "main";
+}
+
+// The failed jobs in view that have a log to read, as of the scan's start.
+function runIssuePopulation() {
+    return _runsInScope.filter((run) => isFailedStatus(run.status) && issueLogForRun(run));
+}
+
+function revealRunIssue(runKey) {
+    const run = _runsInScope.find((r) => r.path === runKey);
+    if (!run || !isFailedStatus(run.status) || !issueLogForRun(run)) return;
+    let scan = _runIssueScan;
+    if (!scan || scan.scope !== _runsInScope) {
+        scan = startRunIssueScan();
+    }
+    if (!scan.members.has(run)) {
+        // Settled as failed after the scan began: count it in.
+        scan.members.add(run);
+        scan.total++;
+        run.source ??= runIssueSource();
+        if (run.issue) scan.scanned++;
+        else scan.queue.unshift(run);
+    } else if (scan.queue.includes(run)) {
+        scan.queue = [run, ...scan.queue.filter((r) => r !== run)];
+    }
+    reviveRunIssueWorkers(scan);
+    refreshRunIssueSlots();
+}
+
+function startRunIssueScan() {
+    const population = runIssuePopulation();
+    const source = runIssueSource();
+    const filtered = new Set(_filteredRuns);
+    const queue = [];
+    let scanned = 0;
+    for (const run of population) {
+        run.source ??= source;
+        if (!run.issue) {
+            const log = issueLogForRun(run);
+            const cached = readCachedIssueRecord(log.url);
+            if (cached) run.issue = cached;
+        }
+        if (run.issue) scanned++;
+        else queue.push(run);
+    }
+    queue.sort((a, b) => Number(filtered.has(b)) - Number(filtered.has(a)));
+    const scan = {
+        scope: _runsInScope,
+        members: new Set(population),
+        queue,
+        scanned,
+        total: population.length,
+        active: 0,
+        done: false,
+    };
+    _runIssueScan = scan;
+    if (queue.length === 0) finishRunIssueScan(scan);
+    return scan;
+}
+
+function reviveRunIssueWorkers(scan) {
+    if (scan.queue.length > 0) scan.done = false;
+    const needed = Math.min(ISSUES_SCAN_CONCURRENCY, scan.queue.length) - scan.active;
+    for (let i = 0; i < needed; i++) runIssueWorker(scan);
+}
+
+async function runIssueWorker(scan) {
+    scan.active++;
+    try {
+        while (scan === _runIssueScan && scan.queue.length > 0) {
+            const run = scan.queue.shift();
+            const record = await scanRunIssue(run);
+            if (scan !== _runIssueScan) return;
+            run.issue = record;
+            scan.scanned++;
+            scheduleRunIssueRefresh();
+        }
+    } finally {
+        scan.active--;
+        if (scan === _runIssueScan && scan.active === 0 && scan.queue.length === 0) finishRunIssueScan(scan);
+    }
+}
+
+function finishRunIssueScan(scan) {
+    scan.done = true;
+    if (_runIssueRefreshTimer !== null) {
+        clearTimeout(_runIssueRefreshTimer);
+        _runIssueRefreshTimer = null;
+    }
+    refreshRunIssueSlots();
+    for (const resolve of _runIssueIdleResolvers.splice(0)) resolve();
+}
+
+// Resolves once the card scan has read every queued log (tests and debugging).
+function runIssueScanIdle() {
+    if (!_runIssueScan || _runIssueScan.done) return Promise.resolve();
+    return new Promise((resolve) => _runIssueIdleResolvers.push(resolve));
+}
+
+function scheduleRunIssueRefresh() {
+    if (_runIssueRefreshTimer !== null) return;
+    _runIssueRefreshTimer = setTimeout(() => {
+        _runIssueRefreshTimer = null;
+        refreshRunIssueSlots();
+    }, ISSUE_RENDER_THROTTLE_MS);
+}
+
+function runIssueGroups() {
+    const scan = _runIssueScan;
+    if (!scan || scan.scope !== _runsInScope) return [];
+    const groups = groupIssues([...scan.members].filter((run) => run.issue));
+    return groups;
+}
+
+// Re-render every card slot in the DOM in place, keeping an expanded group open.
+function refreshRunIssueSlots() {
+    const runsEl = document.getElementById("runs");
+    if (!runsEl) return;
+    const slots = runsEl.querySelectorAll(".run-issue-slot");
+    if (slots.length === 0) return;
+    const groups = runIssueGroups();
+    for (const slot of slots) {
+        const runKey = slot.closest("[data-run-key]")?.dataset.runKey;
+        const run = _runsInScope.find((r) => r.path === runKey);
+        if (!run) continue;
+        const wasOpen = slot.querySelector("details.issue-details")?.open ?? false;
+        slot.innerHTML = renderRunIssueBody(run, groups);
+        if (wasOpen) slot.querySelector("details.issue-details")?.setAttribute("open", "");
+    }
+}
+
+function renderRunIssueSlot(run) {
+    return `<div class="run-issue-slot">${renderRunIssueBody(run, runIssueGroups())}</div>`;
+}
+
+function renderRunIssueBody(run, groups) {
+    const scan = _runIssueScan && _runIssueScan.scope === _runsInScope ? _runIssueScan : null;
+    if (!scan) return "";
+    const progress = `${scan.scanned} of ${scan.total} failed jobs' logs read`;
+    if (!run.issue) {
+        return `<p class="run-issue-status">Reading this job's log for the error that ended it…</p>`;
+    }
+    if (!run.issue.signature) return "";
+    const real = groups.filter((group) => group.signature !== null);
+    const index = real.findIndex((group) => group.key === run.issue.signature);
+    const group = real[index];
+    if (!group) return "";
+    if (group.count < COMMON_ISSUE_MIN_JOBS) {
+        const verdict = scan.done
+            ? "No other failed job here ended with this error."
+            : `Checking whether other failed jobs ended with this error (${progress})…`;
+        return `<div class="run-issue run-issue-unique">
+    <p class="run-issue-status">${e(verdict)}</p>
+    <code class="issue-message">${e(run.issue.signature)}</code>
+</div>`;
+    }
+    const scannedTotal = groups.reduce((sum, g) => sum + g.count, 0);
+    const provisional = !scan.done;
+    const card = renderIssueGroup(group, provisional ? null : index + 1, scannedTotal, real[0].count, parseFilter(), {
+        embedded: true,
+        provisional,
+    });
+    return `<div class="run-issue">
+    <div class="run-issue-head">
+        <span class="run-issue-title">Common issue</span>
+        ${provisional ? `<span class="run-issue-progress">Counting: ${e(progress)}</span>` : ""}
+        <a class="run-issue-link" href="${e(issuesPageHref(group.signature, runIssueSource()))}">Open in Common Issues →</a>
+    </div>
+    <ul class="issue-list run-issue-list">${card}</ul>
+</div>`;
 }
 
 /* ─── Main ──────────────────────────────────────────────────── */
@@ -10048,6 +10279,12 @@ if (typeof module !== "undefined" && module.exports) {
         loadIssuesData,
         renderIssuesPage,
         issuesScanIdle,
+        issuesPageHref,
+        renderIssueGroup,
+        renderRunIssueBody,
+        revealRunIssue,
+        runIssueScanIdle,
+        COMMON_ISSUE_MIN_JOBS,
         ISSUE_SOURCE_LABELS,
         TEST_DANDISETS,
         DANDISET_SUBJECT_DEFAULTS,
