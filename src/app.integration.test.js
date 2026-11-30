@@ -760,6 +760,37 @@ describe("progressive queue loading", () => {
             expect(cards.map((card) => card.dataset.runKey)).toEqual([oom.path]);
         });
 
+        it("links a failed capsule to a later queued job for the same recording", async () => {
+            const failed = makeEntry({
+                created_at: longAgo(),
+                has_output: false,
+                has_logs: true,
+                dandi_path: "sub-rerun/sub-rerun_ecephys.nwb",
+            });
+            const rerun = makeEntry({
+                created_at: new Date().toISOString(),
+                params: "e4f6753",
+                has_been_submitted: false,
+                has_output: false,
+                has_logs: false,
+                dandi_path: "sub-rerun/sub-rerun_ecephys.nwb",
+            });
+            seedQueueState([failed, rerun]);
+            installFetch(new Map());
+            await loadQueueData();
+            await hydrationIdle();
+
+            const cards = [...document.querySelectorAll("#runs .run-entry")];
+            const tags = cards.map((card) => card.querySelector(".run-tag-rerun .run-tag-value")?.textContent ?? null);
+            const badges = cards.map((card) => card.querySelector(".status-badge").textContent.trim());
+            expect(Object.fromEntries(badges.map((badge, i) => [badge, tags[i]]))).toEqual({
+                "✗ Failed": "pending",
+                "⧗ Queued": null,
+            });
+            const link = cards[badges.indexOf("✗ Failed")].querySelector(".run-tag-rerun").getAttribute("href");
+            expect(new URLSearchParams(link.split("?")[1]).get("q")).toBe("job-000000000001");
+        });
+
         it("still calls a capsule that has been running for over a day stalled", async () => {
             seedQueueState([makeEntry({ created_at: longAgo(), has_output: false, has_logs: false })]);
             installFetch(new Map());
