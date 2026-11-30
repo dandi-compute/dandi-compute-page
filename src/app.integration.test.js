@@ -13,6 +13,7 @@ const {
     renderFilterBanner,
     searchTextToUrl,
     renderSummary,
+    setLiveQueue,
     showDiffResults,
     showError,
     showLoading,
@@ -189,6 +190,31 @@ describe("app integration behavior", () => {
         const stalledValue = summary.querySelector(".stat-stalled .stat-value").textContent;
         expect(runningValue).toBe("1");
         expect(stalledValue).toBe("⚠ 2");
+        expect(summary.innerHTML).not.toContain("Unknown");
+    });
+
+    it("counts lost runs apart from running ones and links to them", () => {
+        const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+        const claimed = (claim) => ({
+            status: "running",
+            hasBeenSubmitted: true,
+            hasLogs: false,
+            hasOutput: false,
+            claim,
+            createdAt: hourAgo,
+            submittedAt: hourAgo,
+        });
+        setLiveQueue({ takenAt: Date.now(), tasks: new Map([["31036014_1", "R"]]) });
+        try {
+            renderSummary([claimed("31036014_1"), claimed("31036014_2"), claimed("31036014_3")]);
+        } finally {
+            setLiveQueue(null);
+        }
+
+        const summary = document.getElementById("summary");
+        expect(summary.querySelector(".stat-running .stat-value").textContent).toBe("1");
+        expect(summary.querySelector(".stat-lost .stat-value").textContent).toBe("2");
+        expect(summary.querySelector(".stat-lost").getAttribute("href")).toContain("status=lost");
         expect(summary.innerHTML).not.toContain("Unknown");
     });
 

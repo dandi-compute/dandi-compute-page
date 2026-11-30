@@ -22,5 +22,6 @@
 
 ### 🐛 Bug Fix
 
+- Fixed job cards reading "Running" when their claimed array task had left the SLURM queue without uploading logs. They now read "Lost", which the summary counts and `status:lost` filters, and only a job whose task the live squeue snapshot still lists reads "Running". ([#234](https://github.com/dandi-compute/dandi-compute-page/pull/234))
 - Fixed resumed job capsules showing as stalled and memory-retried steps counting as failures, by settling each pipeline step on its last attempt. ([#232](https://github.com/dandi-compute/dandi-compute-page/pull/232))
 - Fixed the home directory's quota report showing as raw text instead of being read, because of its "Last updated" line. ([#224](https://github.com/dandi-compute/dandi-compute-page/pull/224))
