@@ -1617,6 +1617,61 @@ describe("fetchQueueState", () => {
         }
     );
 
+    const TRACE_AWARE_JOBS_TSV_FIELD_NAMES = [
+        ...JOBS_TSV_FIELD_NAMES.slice(0, JOBS_TSV_FIELD_NAMES.indexOf("status") + 1),
+        "failure_step",
+        ...JOBS_TSV_FIELD_NAMES.slice(JOBS_TSV_FIELD_NAMES.indexOf("status") + 1),
+    ];
+
+    it.each([
+        ["successful", "", "success", null],
+        ["failed", "quality_control (quality-control)", "failed", "other"],
+        ["failed", "preprocessing (pre-processing),quality_control", "failed", "pre-processing"],
+        ["failed", "", "failed", null],
+        ["pending", "", "queued", null],
+        ["stalled", "", "running", null],
+        ["unknown", "", null, null],
+    ])(
+        "passes a trace-aware table's %s status (failure step %j) through as %s",
+        async (status, failureStep, stateStatus, stateFailureStep) => {
+            installQueueTablesFetch({
+                dandisetId: "001697",
+                jobsTsv: makeTsv(TRACE_AWARE_JOBS_TSV_FIELD_NAMES, [
+                    { ...SAMPLE_JOB, status, failure_step: failureStep },
+                ]),
+                pathsTsv: makePathsTsv(SAMPLE_PATHS),
+            });
+
+            const [run] = parseQueueEntries(await fetchQueueState());
+
+            expect([run.stateStatus, run.stateFailureStep]).toEqual([stateStatus, stateFailureStep]);
+        }
+    );
+
+    it("settles a trace-aware table's status at first render", async () => {
+        installQueueTablesFetch({
+            dandisetId: "001697",
+            jobsTsv: makeTsv(TRACE_AWARE_JOBS_TSV_FIELD_NAMES, [{ ...SAMPLE_JOB, status: "successful" }]),
+            pathsTsv: makePathsTsv(SAMPLE_PATHS),
+        });
+
+        const initial = buildInitialRun(parseQueueEntries(await fetchQueueState())[0]);
+
+        expect([initial.status, initial.statusProvisional]).toEqual(["success", false]);
+    });
+
+    it("leaves an older table's successful status for the trace to settle", async () => {
+        installQueueTablesFetch({
+            dandisetId: "001697",
+            jobsTsv: makeJobsTsv([SAMPLE_JOB]),
+            pathsTsv: makePathsTsv(SAMPLE_PATHS),
+        });
+
+        const initial = buildInitialRun(parseQueueEntries(await fetchQueueState())[0]);
+
+        expect([initial.status, initial.statusProvisional]).toEqual(["success", true]);
+    });
+
     it("takes the capsule's own dataset_description.json over nested ones", async () => {
         installQueueTablesFetch({
             dandisetId: "001697",
