@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.11.0";
+const APP_VERSION = "1.11.1";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -4137,14 +4137,14 @@ function renderDiskTable({ columns, rows }) {
 }
 
 // Which partition each blob head (the first hex digit of a content ID) belongs
-// on comes from simple-s3-backup's spec. What each head should take there comes
+// on comes from the S3 backup's spec in dandi-compute-core. What each head should take there comes
 // from its daily dashboard job: the head's size in the bucket, and how many of
 // its directories each partition holds (a listing, never a walk of the files).
 // So the section shows what usage should be and flags where practice differs.
 const PARTITIONS_SPEC_URL =
-    "https://raw.githubusercontent.com/dandi/simple-s3-backup/main/src/simple_s3_backup/partitions.json";
+    "https://raw.githubusercontent.com/dandi-compute/dandi-compute-core/main/src/dandi_compute_code/backup/partitions.json";
 const PARTITIONS_SPEC_SOURCE_URL =
-    "https://github.com/dandi/simple-s3-backup/blob/main/src/simple_s3_backup/partitions.json";
+    "https://github.com/dandi-compute/dandi-compute-core/blob/main/src/dandi_compute_code/backup/partitions.json";
 const BLOB_HEADS_URL = "https://raw.githubusercontent.com/dandi/backup-status/main/data/blob_heads.json";
 const BLOB_HEADS_SOURCE_URL = "https://github.com/dandi/backup-status/blob/main/data/blob_heads.json";
 const BLOB_HEADS_TITLE = "Blob heads";

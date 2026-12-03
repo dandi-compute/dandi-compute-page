@@ -5438,7 +5438,7 @@ describe("live squeue monitor", () => {
         );
     });
 
-    // simple-s3-backup's partitions.json and its dashboard job's blob_heads.json.
+    // The S3 backup's partitions.json and its dashboard job's blob_heads.json.
     const T = 1024 ** 4;
     const BLOB_SPEC = {
         mirror_root: "/orcd/data/dandi",
