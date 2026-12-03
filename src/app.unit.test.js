@@ -2421,6 +2421,32 @@ describe("renderVisualizationSection", () => {
         const html = renderVisualizationSection(recordings);
         expect(html).toContain(">3<"); // total image count badge
     });
+
+    it.each([
+        [1, "This run's plot is shown with its metric under Quality Control."],
+        [28, "All 28 of this run's plots are shown with their metrics under Quality Control."],
+    ])("stays with a note when all %i of its plots moved into Quality Control", (plotsInQc, expectedNote) => {
+        const html = renderVisualizationSection(null, null, { plotsInQc });
+
+        expect(html).toContain('data-section="viz"');
+        expect(html).toContain(expectedNote);
+        expect(html).not.toContain("count-badge");
+    });
+
+    it("leaves out the note while plots remain in the gallery", () => {
+        const recordings = [{ name: "rec1", images: [{ name: "a.png", url: "url1" }] }];
+
+        const html = renderVisualizationSection(recordings, null, { plotsInQc: 5 });
+
+        expect(html).not.toContain("Quality Control");
+        expect(html).toContain(">1<");
+    });
+
+    it("renders nothing without plots, links or plots moved into Quality Control", () => {
+        const html = renderVisualizationSection(null, null);
+
+        expect(html).toBe("");
+    });
 });
 
 describe("renderQualityControlSection", () => {
