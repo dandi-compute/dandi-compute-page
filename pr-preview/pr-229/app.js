@@ -5502,10 +5502,7 @@ function renderRunEntry(run) {
     const hasInline = inlineLogs.length > 0;
     const hasTasks = run.tasks && run.tasks.length > 0;
     const hasSourceVersions = run.generatedBy && run.generatedBy.length > 0;
-    const hasViz =
-        (run.vizData && run.vizData.length > 0) ||
-        (run.vizLinks && Object.keys(run.vizLinks).length > 0) ||
-        run.vizPlotsInQc > 0;
+    const hasViz = (run.vizData && run.vizData.length > 0) || (run.vizLinks && Object.keys(run.vizLinks).length > 0);
     const bytes = runByteCount(run);
     const bytesHtml =
         bytes === null
@@ -5529,7 +5526,7 @@ function renderRunEntry(run) {
     ${hasSourceVersions ? renderSourceVersionsSection(run.generatedBy) : ""}
     ${run.datasetDescription ? renderProvenanceSection(run.datasetDescription) : !run.detailsLoaded && run.datasetDescriptionPath ? renderSectionPlaceholder("provenance", "Provenance") : ""}
     ${hasTasks ? renderTraceSection(run.tasks) : ""}
-    ${hasViz ? renderVisualizationSection(run.vizData, run.vizLinks, { plotsInQc: run.vizPlotsInQc }) : ""}
+    ${hasViz ? renderVisualizationSection(run.vizData, run.vizLinks) : ""}
     ${run.qualityControl ? renderQualityControlSection(run.qualityControl) : !run.qcLoaded && runHasQualityControl(run) ? renderSectionPlaceholder("qc", "Quality Control") : ""}
     ${hasLogs ? renderLogSection(run, buttonLogs) : ""}
     ${hasInline ? renderReportSection(run, inlineLogs) : ""}
@@ -5878,15 +5875,7 @@ function kacheryViewLabel(name) {
 
 // recordings: [{ name, images: [{name, url}] }] (static PNGs)
 // vizLinks:   { "<recording>": { "<view>": "<figurl/kachery url>" } } (interactive)
-function countVizImages(recordings) {
-    const count = Array.isArray(recordings) ? recordings.reduce((sum, rec) => sum + rec.images.length, 0) : 0;
-    return count;
-}
-
-// plotsInQc: how many of the run's plots moved into its Quality Control cards.
-// The section stays with a note when they were all of it, rather than vanishing
-// from under a reader who just opened it.
-function renderVisualizationSection(recordings, vizLinks, { plotsInQc = 0 } = {}) {
+function renderVisualizationSection(recordings, vizLinks) {
     const recs = Array.isArray(recordings) ? recordings : [];
     const links = vizLinks && typeof vizLinks === "object" && !Array.isArray(vizLinks) ? vizLinks : {};
     const imagesByRec = new Map(recs.map((r) => [r.name, r.images]));
@@ -5943,21 +5932,16 @@ function renderVisualizationSection(recordings, vizLinks, { plotsInQc = 0 } = {}
         .filter(Boolean)
         .join("");
 
-    const qcNoteHtml =
-        !recordingHtml && plotsInQc > 0
-            ? `<div class="section-loading">${plotsInQc === 1 ? "This run's plot is shown with its metric" : `All ${plotsInQc} of this run's plots are shown with their metrics`} under Quality Control.</div>`
-            : "";
-    if (!recordingHtml && !qcNoteHtml) return "";
+    if (!recordingHtml) return "";
     const count = totalImages + totalLinks;
-    const badgeHtml = count > 0 ? `<span class="count-badge">${count}</span>` : "";
 
     return `
 <details class="run-section" data-section="viz">
     <summary class="run-section-title">
         Visualizations
-        ${badgeHtml}
+        <span class="count-badge">${count}</span>
     </summary>
-    ${recordingHtml}${qcNoteHtml}
+    ${recordingHtml}
 </details>`;
 }
 
@@ -6007,26 +5991,14 @@ function qcResolveReference(reference, vizData) {
     return preferred ?? candidates[0];
 }
 
-// Partition QC plots out of the visualization set: resolve each metric's
-// referenced image against the full viz data, attach it to the metric as
-// `.plot`, and return a filtered vizData with those plots removed. Removal is by
-// file name, so a duplicate copy of a QC plot living elsewhere in the gallery
-// (e.g. a top-level "summary" drift_map alongside the per-probe one) is dropped
-// too — each plot then appears only in its QC card. Empty recording groups are
-// dropped; returns null if nothing remains for the visualization section.
-function partitionQcPlots(qc, vizData) {
+// Attach to each QC metric, as `.plot`, the visualization image its reference
+// names. The plots also stay in the visualization gallery.
+function attachQcPlots(qc, vizData) {
     const metrics = Array.isArray(qc?.metrics) ? qc.metrics : [];
-    const claimedNames = new Set();
     for (const metric of metrics) {
         const img = qcResolveReference(metric?.reference, vizData);
         metric.plot = img ? { name: img.name, url: img.url } : null;
-        if (img) claimedNames.add(img.name);
     }
-    if (!Array.isArray(vizData) || claimedNames.size === 0) return vizData;
-    const filtered = vizData
-        .map((rec) => ({ name: rec.name, images: rec.images.filter((img) => !claimedNames.has(img.name)) }))
-        .filter((rec) => rec.images.length > 0);
-    return filtered.length > 0 ? filtered : null;
 }
 
 function renderQcMetric(metric) {
@@ -7561,10 +7533,7 @@ function renderFlatRunEntry(run) {
     const hasInline = inlineLogs.length > 0;
     const hasTasks = run.tasks && run.tasks.length > 0;
     const hasSourceVersions = run.generatedBy && run.generatedBy.length > 0;
-    const hasViz =
-        (run.vizData && run.vizData.length > 0) ||
-        (run.vizLinks && Object.keys(run.vizLinks).length > 0) ||
-        run.vizPlotsInQc > 0;
+    const hasViz = (run.vizData && run.vizData.length > 0) || (run.vizLinks && Object.keys(run.vizLinks).length > 0);
     const bytes = runByteCount(run);
     const bytesHtml =
         bytes === null
@@ -7607,7 +7576,7 @@ function renderFlatRunEntry(run) {
     ${hasSourceVersions ? renderSourceVersionsSection(run.generatedBy) : ""}
     ${run.datasetDescription ? renderProvenanceSection(run.datasetDescription) : !run.detailsLoaded && run.datasetDescriptionPath ? renderSectionPlaceholder("provenance", "Provenance") : ""}
     ${hasTasks ? renderTraceSection(run.tasks) : ""}
-    ${hasViz ? renderVisualizationSection(run.vizData, run.vizLinks, { plotsInQc: run.vizPlotsInQc }) : ""}
+    ${hasViz ? renderVisualizationSection(run.vizData, run.vizLinks) : ""}
     ${run.qualityControl ? renderQualityControlSection(run.qualityControl) : !run.qcLoaded && runHasQualityControl(run) ? renderSectionPlaceholder("qc", "Quality Control") : ""}
     ${hasLogs ? renderLogSection(run, buttonLogs) : ""}
     ${hasInline ? renderReportSection(run, inlineLogs) : ""}
@@ -8908,15 +8877,14 @@ async function hydrateRunDetails(run) {
 
 // On-demand pass: quality_control.json (the heaviest artifact), fetched only
 // once the user expands one of the run's card sections. QC-referenced plots
-// move out of the visualization gallery and into the QC cards when it lands.
+// are shown in the QC cards as well as in the visualization gallery.
 async function hydrateRunQc(run) {
     const qualityControl = run.hasOutput ? await fetchQualityControl(run) : null;
     const vizData = run.hasOutput ? fetchVisualizationData(run) : null;
-    const remainingVizData = qualityControl ? partitionQcPlots(qualityControl, vizData) : vizData;
+    if (qualityControl) attachQcPlots(qualityControl, vizData);
     Object.assign(run, {
         qualityControl,
-        vizData: remainingVizData,
-        vizPlotsInQc: countVizImages(vizData) - countVizImages(remainingVizData),
+        vizData,
         qcLoaded: true,
     });
 }
@@ -10458,7 +10426,7 @@ if (typeof module !== "undefined" && module.exports) {
         archiveStateCacheKey,
         fetchSlurmLogs,
         fetchVisualizationData,
-        partitionQcPlots,
+        attachQcPlots,
         initModal,
         initCopyCodeButtons,
         curationScript,

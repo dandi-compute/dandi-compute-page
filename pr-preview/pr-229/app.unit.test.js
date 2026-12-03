@@ -74,7 +74,7 @@ const {
     archiveStateCacheKey,
     fetchSlurmLogs,
     fetchVisualizationData,
-    partitionQcPlots,
+    attachQcPlots,
     initModal,
     initCopyCodeButtons,
     curationScript,
@@ -2421,32 +2421,6 @@ describe("renderVisualizationSection", () => {
         const html = renderVisualizationSection(recordings);
         expect(html).toContain(">3<"); // total image count badge
     });
-
-    it.each([
-        [1, "This run's plot is shown with its metric under Quality Control."],
-        [28, "All 28 of this run's plots are shown with their metrics under Quality Control."],
-    ])("stays with a note when all %i of its plots moved into Quality Control", (plotsInQc, expectedNote) => {
-        const html = renderVisualizationSection(null, null, { plotsInQc });
-
-        expect(html).toContain('data-section="viz"');
-        expect(html).toContain(expectedNote);
-        expect(html).not.toContain("count-badge");
-    });
-
-    it("leaves out the note while plots remain in the gallery", () => {
-        const recordings = [{ name: "rec1", images: [{ name: "a.png", url: "url1" }] }];
-
-        const html = renderVisualizationSection(recordings, null, { plotsInQc: 5 });
-
-        expect(html).not.toContain("Quality Control");
-        expect(html).toContain(">1<");
-    });
-
-    it("renders nothing without plots, links or plots moved into Quality Control", () => {
-        const html = renderVisualizationSection(null, null);
-
-        expect(html).toBe("");
-    });
 });
 
 describe("renderQualityControlSection", () => {
@@ -2678,7 +2652,7 @@ describe("fetchVisualizationData", () => {
     });
 });
 
-describe("partitionQcPlots", () => {
+describe("attachQcPlots", () => {
     it.each([
         ["ProbeA", "aaaaaa111111"],
         ["ProbeB", "bbbbbb222222"],
@@ -2689,10 +2663,10 @@ describe("partitionQcPlots", () => {
         ];
         const qc = { metrics: [{ name: "Drift map", reference: `quality_control/${probe}/drift_map.png` }] };
 
-        const remaining = partitionQcPlots(qc, vizData);
+        attachQcPlots(qc, vizData);
 
         expect(qc.metrics[0].plot.url).toBe(`https://x/${expectedBlob}`);
-        expect(remaining).toBeNull();
+        expect(vizData.map((recording) => recording.images.length)).toEqual([1, 1]);
     });
 
     it("falls back to the plot in the group named after the probe when no plot sits at the reference's path", () => {
@@ -2702,7 +2676,7 @@ describe("partitionQcPlots", () => {
         ];
         const qc = { metrics: [{ name: "Drift map", reference: "quality_control/ProbeB/drift_map.png" }] };
 
-        partitionQcPlots(qc, vizData);
+        attachQcPlots(qc, vizData);
 
         expect(qc.metrics[0].plot.url).toBe("https://x/bbbbbb222222");
     });
