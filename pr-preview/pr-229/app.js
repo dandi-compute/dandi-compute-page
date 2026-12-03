@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.7.1";
+const APP_VERSION = "1.11.3";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -87,6 +87,9 @@ let _filteredRuns = [];
    Hydration mutates these run objects in place, so _filteredRuns and the
    hydration queue share them and re-renders always show the latest data. */
 let _runsInScope = [];
+// The array tasks of the newest squeue snapshot, { takenAt, tasks: Map of
+// "{array job}_{task}" → state code }, or null until one is read.
+let _liveQueue = null;
 /* data-group-key values of tree groups the user has open. Group bodies render
    lazily (only for open groups), so this drives what re-renders materialize. */
 let _openGroupKeys = new Set();
@@ -294,6 +297,9 @@ function matchesResolvedOrRawValue(filterValue, resolvedValue, rawValue) {
     return resolvedValue === filterValue || rawValue === filterValue;
 }
 
+// A failure category rather than a step: the step's last attempt ran out of memory.
+const OUT_OF_MEMORY_FAILURE_STEP = "out-of-memory";
+
 function classifyFailedTaskStep(taskName = "") {
     const normalized = String(taskName).toLowerCase();
     if (/dispatch/.test(normalized)) return "job-dispatch";
@@ -306,16 +312,22 @@ function isFailedStatus(status) {
     return String(status).toLowerCase() === "failed";
 }
 
-function runFailureStep(run) {
-    if (!isFailedStatus(run.status)) return null;
-    const failedTasks = (run.tasks ?? []).filter((task) => isFailedStatus(task.status));
-    if (failedTasks.length === 0) return "other";
-
-    const failedSteps = failedTasks.map((task) => classifyFailedTaskStep(task.name));
+// The failure category of a run whose failed steps are *taskNames*.
+function failureStepOfTaskNames(taskNames) {
+    const failedSteps = taskNames.map((name) => classifyFailedTaskStep(name));
     if (failedSteps.includes("pre-processing")) return "pre-processing";
     if (failedSteps.includes("post-processing")) return "post-processing";
     if (failedSteps.includes("job-dispatch")) return "job-dispatch";
     return "other";
+}
+
+function runFailureStep(run) {
+    if (!isFailedStatus(run.status)) return null;
+    const failedTasks = (run.tasks ?? []).filter((task) => isFailedStatus(task.status) && !task.retried);
+    if (failedTasks.length === 0) return "other";
+    if (failedTasks.some((task) => task.outOfMemory)) return OUT_OF_MEMORY_FAILURE_STEP;
+    const failureStep = failureStepOfTaskNames(failedTasks.map((task) => task.name));
+    return failureStep;
 }
 
 // Whether any user-facing filter parameter is active (shared by the filter
@@ -369,6 +381,7 @@ function buildInitialRun(run) {
         ...run,
         status: deriveFlagStatus(run),
         failureStep: run.stateFailureStep ?? null,
+        memoryRetriedSteps: 0,
         statusProvisional: !run.stateStatus && !!(run.hasOutput && run.hasLogs),
         tasks: [],
         generatedBy: [],
@@ -389,6 +402,31 @@ function buildInitialRun(run) {
     };
 }
 
+const isPendingStatus = (status) => status === "queued" || status === "running";
+
+// Points each job at the newest later job for the same recording and pipeline
+// that is still queued or running, so a failed card can say it will be rerun.
+// Statuses here are the flag-derived ones, which pending jobs keep (they have
+// no trace to refine them).
+function markPendingReruns(runs) {
+    const pendingByRecording = new Map();
+    const recordingKey = (run) => [run.dandisetId, run.dandiPath, run.pipelineName].join("\u0000");
+    for (const run of runs) {
+        if (!run.jobId || !run.dandiPath || !isPendingStatus(run.status) || isLost(run)) continue;
+        const key = recordingKey(run);
+        if (!pendingByRecording.has(key)) pendingByRecording.set(key, []);
+        pendingByRecording.get(key).push(run);
+    }
+    for (const run of runs) {
+        const later = (pendingByRecording.get(recordingKey(run)) ?? []).filter(
+            (candidate) => candidate !== run && String(candidate.createdAt ?? "") > String(run.createdAt ?? "")
+        );
+        const newest = later.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+        run.pendingRerun = newest ? { jobId: newest.jobId, stalled: isStalled(newest) } : null;
+    }
+    return runs;
+}
+
 // Job capsules are identified by their job id. Runs from before job ids were
 // introduced carry an attempt number instead.
 function runIdentityLabel(run) {
@@ -400,10 +438,36 @@ function normalizeStatus(status) {
     return status ? String(status).toLowerCase() : null;
 }
 
+// A capsule claimed by an array task that has not uploaded logs yet. Only
+// such a capsule's task can still be in the SLURM queue.
+const isAwaitingLogs = (run) => run.status === "running" && !!run.hasBeenSubmitted && !run.hasLogs && !run.hasOutput;
+
+// What the newest squeue snapshot says of the array task that claimed `run`:
+// its state code ("R", "PD", ...) while the task is listed, "absent" when a
+// fresh snapshot taken after the claim no longer lists it, or null when that
+// cannot be told (no claim ID, no snapshot, or a stale one).
+function liveTaskState(run, now = Date.now()) {
+    if (!_liveQueue || !run.claim || !isAwaitingLogs(run)) return null;
+    if (!(now - _liveQueue.takenAt <= LIVE_QUEUE_STALE_AFTER_MS)) return null;
+    const state = _liveQueue.tasks.get(run.claim);
+    if (state) return state;
+    const claimedAt = Date.parse(run.submittedAt ?? "");
+    if (!Number.isFinite(claimedAt) || _liveQueue.takenAt <= claimedAt) return null;
+    return "absent";
+}
+
+// Claimed, but its task has left the queue without uploading any logs.
+const isLost = (run) => liveTaskState(run) === "absent";
+
+// Running for over a day by its creation time, unless the live queue still
+// lists its task (a capsule can wait days to be claimed) or shows it lost.
 function isStalled(run) {
     if (run.status !== "running" || !run.createdAt) return false;
+    if (liveTaskState(run) !== null) return false;
     return Date.now() - new Date(run.createdAt).getTime() > 24 * 60 * 60 * 1000;
 }
+
+const isRunningNow = (run) => run.status === "running" && !isStalled(run) && !isLost(run);
 
 function applyFilter(runs, filter) {
     const normalizedFilterStatus = normalizeStatus(filter.status);
@@ -428,8 +492,10 @@ function applyFilter(runs, filter) {
         if (filter.assetSize && !matchesAssetSizeExpr(r, filter.assetSize)) return false;
         if (normalizedFilterStatus === "stalled") {
             if (!isStalled(r)) return false;
+        } else if (normalizedFilterStatus === "lost") {
+            if (!isLost(r)) return false;
         } else if (normalizedFilterStatus === "running") {
-            if (String(r.status).toLowerCase() !== "running" || isStalled(r)) return false;
+            if (!isRunningNow(r)) return false;
         } else if (normalizedFilterStatus && String(r.status).toLowerCase() !== normalizedFilterStatus) return false;
         if (filter.failureStep) {
             if (!isFailedStatus(r.status)) return false;
@@ -470,7 +536,12 @@ function narrowUrl(params, view = _viewMode) {
 
 const FILTER_VALUE_COLLATOR = new Intl.Collator();
 const uniqueSortedValues = (items) => [...new Set(items.filter(Boolean))].sort(FILTER_VALUE_COLLATOR.compare);
-const FAILURE_STEP_FILTER_OPTIONS = ["exclude-job-dispatch", "pre-processing", "post-processing"];
+const FAILURE_STEP_FILTER_OPTIONS = [
+    "exclude-job-dispatch",
+    "pre-processing",
+    "post-processing",
+    OUT_OF_MEMORY_FAILURE_STEP,
+];
 const STATUS_LABELS = {
     success: "Successful",
     failed: "Failed",
@@ -478,6 +549,7 @@ const STATUS_LABELS = {
     running: "Running",
 
     stalled: "Stalled",
+    lost: "Lost",
 };
 const DECIMAL_DATA_SIZE_UNITS = ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
 const DATA_SIZE_FORMATTER = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
@@ -1507,8 +1579,14 @@ function pipelineTagClass(name) {
 // The tags on a job card, reading "key | value" like the tags on the
 // CodyCBakerPhD/website record cards. Each links to the current search with its
 // term toggled (so it applies in place, or opens in a new tab on a modified
-// click). For now there is one, naming the job's pipeline.
+// click). One names the job's pipeline, one marks steps that ran out of memory,
+// and one links a failed job to its pending rerun.
 function renderRunTags(run) {
+    const tags = [renderPipelineTag(run), renderMemoryTag(run), renderRerunTag(run)].join("");
+    return tags;
+}
+
+function renderPipelineTag(run) {
     if (!run.pipelineName) return "";
     const name = pipelineDisplayName(run.pipelineName);
     const filter = parseFilter();
@@ -1517,6 +1595,35 @@ function renderRunTags(run) {
     if (!active) params.pipeline = name;
     const title = active ? `Stop filtering by pipeline:${name}` : `Show only ${name} jobs`;
     return `<a class="run-tag run-tag-pipeline ${pipelineTagClass(name)}${active ? " run-tag-active" : ""}" href="${e(narrowUrl(params))}" title="${e(title)}"><span class="run-tag-key">pipeline</span><span class="run-tag-value">${e(name)}</span></a>`;
+}
+
+// A failed job with a later job for the same recording still waiting or
+// running links to that job.
+function renderRerunTag(run) {
+    if (!isFailedStatus(run.status) || !run.pendingRerun) return "";
+    const { jobId, stalled } = run.pendingRerun;
+    const state = stalled ? "stalled" : "pending";
+    const title = `Show ${jobId}, a later job for this recording that hasn't finished`;
+    return `<a class="run-tag run-tag-rerun" href="${e(narrowUrl({ text: jobId }))}" title="${e(title)}"><span class="run-tag-key">rerun</span><span class="run-tag-value">${state}</span></a>`;
+}
+
+// A failed job whose last attempt at a step ran out of memory links to the
+// others like it. A job that got there on retries just counts them.
+function renderMemoryTag(run) {
+    if (isFailedStatus(run.status) && run.failureStep === OUT_OF_MEMORY_FAILURE_STEP) {
+        const filter = parseFilter();
+        const active = filter.failureStep === OUT_OF_MEMORY_FAILURE_STEP;
+        const params = filterNarrowParams(filter, ["failureStep"]);
+        if (!active) params.failureStep = OUT_OF_MEMORY_FAILURE_STEP;
+        const title = active
+            ? `Stop filtering by failure:${OUT_OF_MEMORY_FAILURE_STEP}`
+            : "Show only jobs whose last attempt at a step ran out of memory";
+        return `<a class="run-tag run-tag-memory${active ? " run-tag-active" : ""}" href="${e(narrowUrl(params))}" title="${e(title)}"><span class="run-tag-key">failure</span><span class="run-tag-value">out of memory</span></a>`;
+    }
+    const retriedSteps = run.memoryRetriedSteps ?? 0;
+    if (retriedSteps === 0) return "";
+    const label = `${retriedSteps} ${retriedSteps === 1 ? "step" : "steps"} retried`;
+    return `<span class="run-tag run-tag-memory run-tag-static" title="Steps that ran out of memory and were retried with more"><span class="run-tag-key">memory</span><span class="run-tag-value">${e(label)}</span></span>`;
 }
 
 function setPageCopy(title, subtitleHtml) {
@@ -1927,8 +2034,20 @@ function capsuleDatasetDescriptionPath(jobId, paths) {
 //   - the presence flags come from the capsule's `status` (pending → code only,
 //     stalled → submitted, failed → logs without output, successful → output)
 //     plus whether any of its assets sit under `logs/`.
-// The capsule's `status` is folded into those flags rather than passed through,
-// so that the page keeps deriving its own status vocabulary from them.
+// A table with a `failure_step` column was written by a core that settles a
+// capsule with output against its trace, so its `status` is passed through as
+// authoritative, with `failure_step` as its failure category. In an older
+// table, `successful` only means output exists, so the status is left for the
+// trace to settle.
+// The page's status for each `jobs.tsv` status. `unknown` is left out, so the
+// page derives one from the presence flags instead.
+const PAGE_STATUS_BY_JOB_STATUS = {
+    pending: "queued",
+    stalled: "running",
+    failed: "failed",
+    successful: "success",
+};
+
 function joinJobsAndPaths(jobRows, pathRows) {
     const pathsByJob = new Map();
     for (const row of pathRows) {
@@ -1949,6 +2068,8 @@ function joinJobsAndPaths(jobRows, pathRows) {
         const hasLogPath =
             runPath !== null && Object.keys(outputPaths).some((path) => path.startsWith(`${runPath}/logs/`));
         const status = row.status || null;
+        const statusIsAuthoritative = Object.hasOwn(row, "failure_step");
+        const failedStepNames = (row.failure_step ?? "").split(",").filter(Boolean);
         return {
             job_id: row.job_id || null,
             dandiset_id: row.dandiset_id || null,
@@ -1964,11 +2085,15 @@ function joinJobsAndPaths(jobRows, pathRows) {
             created_at: row.created_at || null,
             job_submission_time: row.job_submission_time || null,
             job_completion_time: row.job_completion_time || null,
+            claim: row.claim || null,
             run_path: runPath,
             has_code: true,
             has_been_submitted: status !== "pending",
             has_output: status === "successful",
             has_logs: status === "failed" || hasLogPath,
+            status: statusIsAuthoritative ? (PAGE_STATUS_BY_JOB_STATUS[status] ?? null) : null,
+            failure_step:
+                statusIsAuthoritative && failedStepNames.length > 0 ? failureStepOfTaskNames(failedStepNames) : null,
             dataset_description_path: datasetDescriptionPath
                 ? { [datasetDescriptionPath]: blobIdsByPath.get(datasetDescriptionPath) }
                 : {},
@@ -2000,6 +2125,12 @@ async function fetchDandiText(url, context) {
 // path (see isImmutableBlobUrl) -- only this manifest lookup needs
 // revalidating each session.
 async function resolveAssetBlobUrls(dandisetId, paths) {
+    const assetsByPath = await fetchAssetsByPath(dandisetId);
+    return blobUrlsOf(assetsByPath, dandisetId, paths);
+}
+
+// A Dandiset's draft assets.jsonld, as a map of each asset's path to its entry.
+async function fetchAssetsByPath(dandisetId) {
     const text = await fetchDandiText(assetsJsonldUrl(dandisetId), `asset metadata for Dandiset ${dandisetId}`);
     let assets;
     try {
@@ -2008,16 +2139,60 @@ async function resolveAssetBlobUrls(dandisetId, paths) {
         throw new Error(`Asset metadata for Dandiset ${dandisetId} is not valid JSON.`);
     }
     const assetsByPath = new Map((Array.isArray(assets) ? assets : []).filter((a) => a?.path).map((a) => [a.path, a]));
+    return assetsByPath;
+}
+
+function assetBlobUrl(asset) {
+    const contentUrls = asset?.contentUrl;
+    const blobUrl = (Array.isArray(contentUrls) ? contentUrls : []).find(
+        (u) => typeof u === "string" && u.includes("/blobs/")
+    );
+    return blobUrl ?? null;
+}
+
+function blobUrlsOf(assetsByPath, dandisetId, paths) {
     return paths.map((path) => {
-        const contentUrls = assetsByPath.get(path)?.contentUrl;
-        const blobUrl = (Array.isArray(contentUrls) ? contentUrls : []).find(
-            (u) => typeof u === "string" && u.includes("/blobs/")
-        );
+        const blobUrl = assetBlobUrl(assetsByPath.get(path));
         if (!blobUrl) {
             throw new Error(`${path} not found in Dandiset ${dandisetId}'s asset listing.`);
         }
         return blobUrl;
     });
+}
+
+const CLAIM_ID_PATTERN = /^\d+_\d+$/;
+const CLAIM_MARKER_PATTERN = /^(.+)\/code\/submitted_date-[^/]+$/;
+
+// Fills in the claim ID of each claimed capsule still waiting on its logs
+// from its newest code/submitted_date-* marker, for a jobs table written
+// before it gained a `claim` column. Each marker holds the
+// "{array job}_{task}" ID of the dispatch task that claimed the capsule. A
+// marker that cannot be read leaves its capsule's claim unknown.
+async function fillClaimsFromMarkers(entries, assetsByPath) {
+    const awaiting = entries.filter(
+        (entry) => !entry.claim && entry.run_path && entry.has_been_submitted && !entry.has_logs && !entry.has_output
+    );
+    if (awaiting.length === 0) return entries;
+    const newestMarkerByCapsule = new Map();
+    for (const path of assetsByPath.keys()) {
+        const capsulePath = CLAIM_MARKER_PATTERN.exec(path)?.[1];
+        if (!capsulePath) continue;
+        const newest = newestMarkerByCapsule.get(capsulePath);
+        if (!newest || path > newest) newestMarkerByCapsule.set(capsulePath, path);
+    }
+    await Promise.all(
+        awaiting.map(async (entry) => {
+            const blobUrl = assetBlobUrl(assetsByPath.get(newestMarkerByCapsule.get(entry.run_path)));
+            if (!blobUrl) return;
+            try {
+                const claim = (await fetchDandiText(blobUrl, "a claim marker")).trim();
+                if (CLAIM_ID_PATTERN.test(claim)) entry.claim = claim;
+            } catch {
+                /* the claim stays unknown */
+            }
+        })
+    );
+    return entries;
 }
 
 // Fetch a Dandiset's `derivatives/jobs.tsv` and `derivatives/paths.tsv` and
@@ -2026,7 +2201,8 @@ async function resolveAssetBlobUrls(dandisetId, paths) {
 // archive Dandiset's tables).
 async function fetchQueueState(options = {}) {
     const { dandisetId = DERIVATIVES_DANDISET_ID } = options;
-    const [jobsBlobUrl, pathsBlobUrl] = await resolveAssetBlobUrls(dandisetId, [
+    const assetsByPath = await fetchAssetsByPath(dandisetId);
+    const [jobsBlobUrl, pathsBlobUrl] = blobUrlsOf(assetsByPath, dandisetId, [
         JOBS_TSV_RELATIVE_PATH,
         PATHS_TSV_RELATIVE_PATH,
     ]);
@@ -2034,7 +2210,13 @@ async function fetchQueueState(options = {}) {
         fetchDandiText(jobsBlobUrl, "the jobs table"),
         fetchDandiText(pathsBlobUrl, "the paths table"),
     ]);
-    return joinJobsAndPaths(parseTsvRecords(jobsText), parseTsvRecords(pathsText));
+    const jobRows = parseTsvRecords(jobsText);
+    const entries = joinJobsAndPaths(jobRows, parseTsvRecords(pathsText));
+    // Tables from dandi-compute-core 0.12.16 on carry each claim themselves.
+    const hasClaimColumn = jobRows.length > 0 && "claim" in jobRows[0];
+    if (hasClaimColumn) return entries;
+    const entriesWithClaims = await fillClaimsFromMarkers(entries, assetsByPath);
+    return entriesWithClaims;
 }
 
 // Fetch the archived failing runs from the archive Dandiset's jobs.tsv and
@@ -2301,9 +2483,9 @@ function parseQueueEntries(entries) {
             hasBeenSubmitted: entry.has_been_submitted ?? false,
             hasOutput: entry.has_output,
             hasLogs: entry.has_logs,
-            // Upstream may eventually publish authoritative status/failure-step
-            // fields in the state entries; surface them so the initial render
-            // can use them and hydration can skip trace-based refinement.
+            // A trace-aware jobs.tsv carries an authoritative status and
+            // failure step (see joinJobsAndPaths), so the first render already
+            // shows the settled status and hydration only adds detail.
             stateStatus: entry.status ?? null,
             stateFailureStep: entry.failure_step ?? null,
             contentHash: entry.content_id ?? null,
@@ -2314,6 +2496,8 @@ function parseQueueEntries(entries) {
             inSourcedata: String(entry.dandi_path ?? "").startsWith("sourcedata/"),
             assetSizeBytes: normalizeByteCount(entry.asset_size_bytes ?? entry.asset_bytes ?? entry.bytes),
             createdAt,
+            submittedAt: entry.job_submission_time ?? null,
+            claim: entry.claim ?? null,
             runDate: createdAt ?? entry.date ?? null,
         };
     });
@@ -2419,17 +2603,91 @@ function sortRuns(runs, sortMode = _sortMode, sortDirection = _sortDirection) {
 }
 
 /* ─── Trace parsing ─────────────────────────────────────────── */
+// CACHED steps were done by an earlier run that this one resumed.
+const TRACE_DONE_STATUSES = new Set(["COMPLETED", "CACHED"]);
+const TRACE_FINAL_STATUSES = new Set([...TRACE_DONE_STATUSES, "FAILED", "ABORTED"]);
+// dandi-compute-core retries a step that ran out of memory with more memory:
+// one the kernel killed (137), or one whose pool worker was killed (exit 1,
+// BrokenProcessPool). A last attempt exiting 1 can't be told apart from any
+// other error, so only 137 marks a step that never got enough memory.
+const MEMORY_RETRY_EXIT_CODES = new Set(["137", "1"]);
+const OUT_OF_MEMORY_EXIT_CODE = "137";
+// Trace durations are rounded to the second (or tenth of one).
+const RETRY_SUBMIT_TOLERANCE_MS = 1000;
+const NEXTFLOW_DURATION_UNIT_MS = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000, ms: 1 };
+
+function parseNextflowDurationMs(text) {
+    const parts = [...String(text ?? "").matchAll(/(\d+(?:\.\d+)?)(ms|d|h|m|s)\b/g)];
+    if (parts.length === 0) return null;
+    const totalMs = parts.reduce(
+        (total, [, value, unit]) => total + Number(value) * NEXTFLOW_DURATION_UNIT_MS[unit],
+        0
+    );
+    return totalMs;
+}
+
+// Submit times carry no zone, but every row of a trace shares one, so they
+// compare fine as local times.
+function parseTraceTimeMs(text) {
+    const ms = Date.parse(String(text ?? "").replace(" ", "T"));
+    return Number.isFinite(ms) ? ms : null;
+}
+
+const parseTraceInteger = (text) => (/^\d+$/.test(String(text ?? "")) ? Number(text) : null);
+
+// Parallel instances of a step (one per probe, say) share its name and are
+// submitted together, while a retry can only be submitted once the failed
+// attempt has ended. So a later row with the same name retries a failed one
+// when it is that attempt's successor (if the trace records attempts) or was
+// submitted after it ended (if it records times), and otherwise by order alone.
+function isRetryOf(candidate, failed) {
+    if (candidate.name !== failed.name || candidate.taskId <= failed.taskId) return false;
+    if (candidate.attempt !== null && failed.attempt !== null) return candidate.attempt === failed.attempt + 1;
+    const failedDurationMs = parseNextflowDurationMs(failed.duration);
+    if (candidate.submitMs === null || failed.submitMs === null || failedDurationMs === null) return true;
+    return candidate.submitMs >= failed.submitMs + failedDurationMs - RETRY_SUBMIT_TOLERANCE_MS;
+}
+
+// Marks each failed attempt that a later one retried (`retried`), and each
+// attempt that failed for lack of memory (`outOfMemory`).
+function settleTraceAttempts(rows) {
+    const ordered = [...rows].sort((a, b) => a.taskId - b.taskId);
+    const retries = new Set();
+    for (const row of ordered) {
+        if (row.status !== "FAILED") continue;
+        const retry = ordered.find((candidate) => !retries.has(candidate) && isRetryOf(candidate, row));
+        row.retried = !!retry;
+        row.outOfMemory =
+            row.exit === OUT_OF_MEMORY_EXIT_CODE ||
+            (MEMORY_RETRY_EXIT_CODES.has(row.exit) && (row.retried || row.retryAfterMemory));
+        if (retry) {
+            retries.add(retry);
+            retry.retryAfterMemory = row.outOfMemory;
+        }
+    }
+}
+
+// Each step is settled by its last attempt. A run fails when a step's last
+// attempt failed (or was aborted), and is still running while a step has no
+// final row.
 function parseTrace(text) {
-    if (!text) return { status: "unknown", tasks: [] };
+    const empty = { status: "unknown", tasks: [], memoryRetriedSteps: 0 };
+    if (!text) return empty;
     const lines = text.trim().split("\n").filter(Boolean);
-    if (lines.length < 2) return { status: "unknown", tasks: [] };
+    if (lines.length < 2) return empty;
 
     const headers = lines[0].split("\t");
     const idx = (h) => headers.indexOf(h);
 
-    const tasks = lines.slice(1).map((line) => {
+    const rows = lines.slice(1).map((line, i) => {
         const cols = line.split("\t");
         return {
+            taskId: parseTraceInteger(cols[idx("task_id")]) ?? i + 1,
+            attempt: parseTraceInteger(cols[idx("attempt")]),
+            submitMs: parseTraceTimeMs(cols[idx("submit")]),
+            retried: false,
+            outOfMemory: false,
+            retryAfterMemory: false,
             name: cols[idx("name")] ?? "",
             status: cols[idx("status")] ?? "",
             exit: cols[idx("exit")] ?? "",
@@ -2438,11 +2696,24 @@ function parseTrace(text) {
             nativeId: cols[idx("native_id")] ?? "",
         };
     });
+    settleTraceAttempts(rows);
 
-    const anyFailed = tasks.some((t) => t.status === "FAILED");
-    const allCompleted = tasks.every((t) => t.status === "COMPLETED");
-    const status = anyFailed ? "failed" : allCompleted ? "success" : "running";
-    return { status, tasks };
+    const tasks = rows.map(({ name, status, exit, duration, realtime, nativeId, retried, outOfMemory }) => ({
+        name,
+        status,
+        exit,
+        duration,
+        realtime,
+        nativeId,
+        retried,
+        outOfMemory,
+    }));
+    const lastAttempts = tasks.filter((t) => !t.retried);
+    const anyFailed = lastAttempts.some((t) => t.status === "FAILED" || t.status === "ABORTED");
+    const anyUnsettled = lastAttempts.some((t) => !TRACE_FINAL_STATUSES.has(t.status));
+    const status = anyFailed ? "failed" : anyUnsettled ? "running" : "success";
+    const memoryRetriedSteps = new Set(tasks.filter((t) => t.retried && t.outOfMemory).map((t) => t.name)).size;
+    return { status, tasks, memoryRetriedSteps };
 }
 
 /* ─── Rendering ─────────────────────────────────────────────── */
@@ -2453,16 +2724,25 @@ function renderSummary(runs) {
     const failed = runs.filter((r) => r.status === "failed").length;
     const queued = runs.filter((r) => r.status === "queued").length;
     const stalled = runs.filter(isStalled).length;
-    const running = runs.filter((r) => r.status === "running" && !isStalled(r)).length;
-    const unknown = total - success - failed - queued - running - stalled;
+    const lost = runs.filter(isLost).length;
+    const running = runs.filter(isRunningNow).length;
+    const unknown = total - success - failed - queued - running - stalled - lost;
     const successfulRuns = runs.filter((run) => run.status === "success");
     const runsWithKnownByteCounts = successfulRuns.filter((run) => runByteCount(run) !== null).length;
     const totalBytes = sumRunByteCounts(successfulRuns);
+    // Until every successful run's trace is read, a table from before the
+    // trace-aware status may still be counting failed runs as successful.
+    const unconfirmed = successfulRuns.filter((run) => run.statusProvisional).length;
+    const provisionalClass = unconfirmed ? " summary-provisional" : "";
+    const provisionalTitle = unconfirmed
+        ? ` (provisional: ${unconfirmed} successful run${unconfirmed !== 1 ? "s" : ""} not yet confirmed by trace)`
+        : "";
     const filter = parseFilter();
     const successHref = narrowUrl({ ...filterNarrowParams(filter, ["failureStep", "status"]), status: "success" });
     const failedHref = narrowUrl({ ...filterNarrowParams(filter, ["status"]), status: "failed" });
     const runningHref = narrowUrl({ ...filterNarrowParams(filter, ["status"]), status: "running" });
     const stalledHref = narrowUrl({ ...filterNarrowParams(filter, ["status"]), status: "stalled" });
+    const lostHref = narrowUrl({ ...filterNarrowParams(filter, ["status"]), status: "lost" });
 
     document.getElementById("summary").innerHTML = `
         <div class="summary-stats">
@@ -2487,9 +2767,17 @@ function renderSummary(runs) {
                     : ""
             }
             ${
+                !isArchive && lost
+                    ? `<a class="stat-item stat-lost" href="${e(lostHref)}" title="Show only lost runs (claimed, but their task left the queue without uploading logs)">
+                <span class="stat-value">${lost}</span>
+                <span class="stat-label">Lost</span>
+            </a>`
+                    : ""
+            }
+            ${
                 isArchive
                     ? ""
-                    : `<a class="stat-item stat-success" href="${e(successHref)}" title="Show only successful runs">
+                    : `<a class="stat-item stat-success${provisionalClass}" href="${e(successHref)}" title="Show only successful runs${e(provisionalTitle)}">
                 <span class="stat-value">${success}</span>
                 <span class="stat-label">Successful</span>
             </a>`
@@ -2497,7 +2785,7 @@ function renderSummary(runs) {
             ${
                 isArchive
                     ? ""
-                    : `<a class="stat-item stat-failed" href="${e(failedHref)}" title="Show only failed runs">
+                    : `<a class="stat-item stat-failed${provisionalClass}" href="${e(failedHref)}" title="Show only failed runs${e(provisionalTitle)}">
                 <span class="stat-value">${failed}</span>
                 <span class="stat-label">Failed</span>
             </a>`
@@ -2519,8 +2807,16 @@ function renderSummary(runs) {
                     : ""
             }
             ${
+                unconfirmed
+                    ? `<div class="stat-item stat-confirming" title="Successful runs whose trace has not been read yet. Their status may still change.">
+                <span class="stat-value">${unconfirmed}</span>
+                <span class="stat-label">Confirming</span>
+            </div>`
+                    : ""
+            }
+            ${
                 runsWithKnownByteCounts
-                    ? `<div class="stat-item stat-bytes">
+                    ? `<div class="stat-item stat-bytes${provisionalClass}"${provisionalTitle ? ` title="${e(provisionalTitle.trim())}"` : ""}>
                <span class="stat-value">${formatByteCount(totalBytes)}</span>
                <span class="stat-label">DATA PROCESSED</span>
            </div>`
@@ -2846,6 +3142,8 @@ const MONITOR_RECORD_PATTERN = /^\d{2}\/(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{
 const SQUEUE_POLL_INTERVAL_MS = 60 * 1000;
 // Three missed 5-minute snapshots mark the view stale.
 const SQUEUE_STALE_AFTER_MS = 15 * 60 * 1000;
+// A capsule is called lost only against a snapshot that is not stale.
+const LIVE_QUEUE_STALE_AFTER_MS = SQUEUE_STALE_AFTER_MS;
 /* The disk usage snapshot (launcher/disk.sh in dandi-compute-runner) is taken
    every 30 minutes: `df` for the DANDI project directories, on space and,
    in newer snapshots, on inodes, then the home directory's quota report (ORCD's ~/orcd/.quota, the one shown at login),
@@ -3042,6 +3340,73 @@ function summarizeSqueueJobs(stdout) {
         jobs: lines.length - 1,
         states: [...states].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b)),
     };
+}
+
+// Each array task in squeue's table, keyed "{array job}_{task}", mapped to its
+// state code. squeue folds pending tasks into one row such as "123_[4-9,12%2]"
+// unless told not to, so those ranges are expanded. Null when the output does
+// not parse as a table with JOBID and ST columns.
+function squeueArrayTaskStates(stdout) {
+    const text = squeueScreenText(stdout ?? "");
+    const table = text ? parseSqueueTable(text) : null;
+    if (!table) return null;
+    const idColumn = table.columns.findIndex(({ label }) => label === "JOBID");
+    const stateColumn = table.columns.findIndex(({ label }) => label === "ST" || label === "STATE");
+    if (idColumn < 0 || stateColumn < 0) return null;
+    const tasks = new Map();
+    for (const row of table.rows) {
+        const match = /^(\d+)_(?:(\d+)|\[([^\]]*)\])$/.exec(row[idColumn]);
+        if (!match) continue;
+        const [, arrayJob, task, ranges] = match;
+        const state = row[stateColumn];
+        if (task !== undefined) {
+            tasks.set(`${arrayJob}_${task}`, state);
+            continue;
+        }
+        for (const part of ranges.split("%")[0].split(",")) {
+            const range = /^(\d+)(?:-(\d+)(?::(\d+))?)?$/.exec(part);
+            if (!range) continue;
+            const first = Number(range[1]);
+            const last = range[2] === undefined ? first : Number(range[2]);
+            const step = Number(range[3] ?? 1) || 1;
+            for (let n = first; n <= last; n += step) tasks.set(`${arrayJob}_${n}`, state);
+        }
+    }
+    return tasks;
+}
+
+// The live queue an squeue snapshot shows, or null when it cannot be relied
+// on to say a task is gone (no snapshot, squeue failed, unreadable output).
+function liveQueueFromSnapshot(snapshot) {
+    if (!snapshot || !Number.isFinite(snapshot.takenAt)) return null;
+    if (snapshot.exitStatus && snapshot.exitStatus !== "0") return null;
+    const tasks = squeueArrayTaskStates(snapshot.stdout);
+    const liveQueue = tasks ? { takenAt: snapshot.takenAt, tasks } : null;
+    return liveQueue;
+}
+
+const liveQueueSignature = (runs) => runs.map((run) => liveTaskState(run) ?? "").join("\n");
+
+// Takes in a new live queue and redraws the loaded jobs when it changes what
+// any of them shows (Running, Lost, Stalled, or its task's state).
+function setLiveQueue(liveQueue) {
+    const before = liveQueueSignature(_runsInScope);
+    _liveQueue = liveQueue;
+    if (_activeFilterKey === null || liveQueueSignature(_runsInScope) === before) return;
+    markPendingReruns(_runsInScope);
+    const filter = parseFilter();
+    const isFiltered = isFilterActive(filter);
+    _filteredRuns = applyFilter(_runsInScope, filter);
+    if (isFiltered && _filteredRuns.length === 0) {
+        showNoMatches();
+    } else {
+        rerenderRunsPreservingState();
+        initLayoutToggle();
+        document.getElementById("error").style.display = "none";
+        showResults();
+    }
+    renderSummary(isFiltered ? _filteredRuns : _runsInScope);
+    renderFilterBanner(filter, _runsInScope);
 }
 
 function formatSnapshotAge(ms) {
@@ -3773,16 +4138,17 @@ function renderDiskTable({ columns, rows }) {
 }
 
 // Which partition each blob head (the first hex digit of a content ID) belongs
-// on comes from simple-s3-backup's spec. What each head should take there comes
+// on comes from the S3 backup's spec in dandi-compute-core. What each head should take there comes
 // from its daily dashboard job: the head's size in the bucket, and how many of
 // its directories each partition holds (a listing, never a walk of the files).
 // So the section shows what usage should be and flags where practice differs.
 const PARTITIONS_SPEC_URL =
-    "https://raw.githubusercontent.com/dandi/simple-s3-backup/main/src/simple_s3_backup/partitions.json";
+    "https://raw.githubusercontent.com/dandi-compute/dandi-compute-core/main/src/dandi_compute_code/backup/partitions.json";
 const PARTITIONS_SPEC_SOURCE_URL =
-    "https://github.com/dandi/simple-s3-backup/blob/main/src/simple_s3_backup/partitions.json";
-const BLOB_HEADS_URL = "https://raw.githubusercontent.com/dandi/backup-status/main/data/blob_heads.json";
-const BLOB_HEADS_SOURCE_URL = "https://github.com/dandi/backup-status/blob/main/data/blob_heads.json";
+    "https://github.com/dandi-compute/dandi-compute-core/blob/main/src/dandi_compute_code/backup/partitions.json";
+const BLOB_HEADS_URL = `${GLOBAL_LOGS_RAW_BASE}/backup-status/data/blob_heads.json`;
+const BLOB_HEADS_SOURCE_URL =
+    "https://github.com/dandi-compute/dandi-compute-global-logs/blob/backup-status/data/blob_heads.json";
 const BLOB_HEADS_TITLE = "Blob heads";
 const HEX_DIGITS = "0123456789abcdef";
 const isBlobHead = (value) => typeof value === "string" && value.length === 1 && HEX_DIGITS.includes(value);
@@ -4190,7 +4556,18 @@ function renderDiskMonitor({ snapshot, error = null, extra = undefined } = {}, n
 // each snapshot load into `state.extra`, keeping its last good result if a
 // later load fails; `handleClick(event)` returns the selector of the control
 // to focus once redrawn, or null to ignore the click; `reset()` runs on stop.
-function createMonitorWidget({ kind, name, elementId, ariaLabel, render, pollIntervalMs, extra = null }) {
+// `onSnapshot(snapshot)`, when given, is handed each snapshot loaded (null
+// when there is none).
+function createMonitorWidget({
+    kind,
+    name,
+    elementId,
+    ariaLabel,
+    render,
+    pollIntervalMs,
+    extra = null,
+    onSnapshot = null,
+}) {
     let state = { snapshot: undefined, error: null, extra: undefined };
     let options = {};
     let refreshing = null; // the load in flight, so polls never overlap
@@ -4244,6 +4621,7 @@ function createMonitorWidget({ kind, name, elementId, ariaLabel, render, pollInt
                     error: `Could not load the latest ${name} snapshot: ${err.message || err}`,
                 };
             }
+            if (!state.error) onSnapshot?.(state.snapshot);
             const loaded = await extraLoad;
             if (extra)
                 state.extra = loaded?.error && state.extra?.spec ? { ...state.extra, error: loaded.error } : loaded;
@@ -4290,6 +4668,7 @@ const squeueMonitor = createMonitorWidget({
     ariaLabel: "Latest squeue snapshot from MIT Engaging",
     render: renderSqueueMonitor,
     pollIntervalMs: SQUEUE_POLL_INTERVAL_MS,
+    onSnapshot: (snapshot) => setLiveQueue(liveQueueFromSnapshot(snapshot)),
 });
 const blobHeadMoves = createBlobHeadMoves();
 const diskMonitor = createMonitorWidget({
@@ -4311,6 +4690,7 @@ const refreshDiskMonitor = () => diskMonitor.refresh();
 // Stop every monitor and forget the branch listing (tests).
 function stopMonitors() {
     squeueMonitor.stop();
+    _liveQueue = null;
     diskMonitor.stop();
     queueHistory.stop();
     _newestMonitorBranch.clear();
@@ -5093,32 +5473,28 @@ function neurosiftDandisetUrl(dandisetId) {
     return `https://neurosift.app/dandiset/${encodeURIComponent(dandisetId)}`;
 }
 
+// A job card's status badge: its class, label and, for a claimed capsule the
+// live queue can speak to, a tooltip naming its array task.
+function runStatusBadge(run) {
+    if (run.status === "success") return { className: "status-success", label: "✓ Success", title: null };
+    if (run.status === "failed") return { className: "status-failed", label: "✗ Failed", title: null };
+    const taskState = liveTaskState(run);
+    if (taskState === "absent") {
+        const title = `Claimed by array task ${run.claim}, which is no longer in the queue, and no logs were uploaded`;
+        return { className: "status-lost", label: "⊘ Lost", title };
+    }
+    if (isStalled(run)) return { className: "status-stalled", label: "⚠ Stalled", title: null };
+    if (run.status === "running") {
+        const stateName = taskState ? (SLURM_STATE_NAMES[taskState] ?? taskState) : null;
+        const title = stateName ? `Array task ${run.claim} is ${stateName} in the live queue` : null;
+        return { className: "status-running", label: "▶ Running", title };
+    }
+    if (run.status === "queued") return { className: "status-queued", label: "⧗ Queued", title: null };
+    return { className: "status-unknown", label: "? Unknown", title: null };
+}
+
 function renderRunEntry(run) {
-    const stalled = isStalled(run);
-    const sc =
-        run.status === "success"
-            ? "status-success"
-            : run.status === "failed"
-              ? "status-failed"
-              : stalled
-                ? "status-stalled"
-                : run.status === "running"
-                  ? "status-running"
-                  : run.status === "queued"
-                    ? "status-queued"
-                    : "status-unknown";
-    const slbl =
-        run.status === "success"
-            ? "✓ Success"
-            : run.status === "failed"
-              ? "✗ Failed"
-              : stalled
-                ? "⚠ Stalled"
-                : run.status === "running"
-                  ? "▶ Running"
-                  : run.status === "queued"
-                    ? "⧗ Queued"
-                    : "? Unknown";
+    const { className: sc, label: slbl, title: stitle } = runStatusBadge(run);
 
     // Log files present for this run, sourced from the S3 blob map (run.logFiles).
     const { inlineLogs, buttonLogs } = splitRunLogFiles(run);
@@ -5136,7 +5512,7 @@ function renderRunEntry(run) {
     return `
 <div class="run-entry ${sc}" data-run-key="${e(run.path)}">
     <div class="run-entry-header">
-        <span class="status-badge ${sc}${run.statusProvisional ? " status-provisional" : ""}"${run.statusProvisional ? ' title="Pass/fail pending trace confirmation"' : ""}>${slbl}</span>
+        <span class="status-badge ${sc}${run.statusProvisional ? " status-provisional" : ""}"${run.statusProvisional ? ' title="Pass/fail pending trace confirmation"' : stitle ? ` title="${e(stitle)}"` : ""}>${slbl}</span>
         ${renderRunTags(run)}
         ${run.runDate ? `<span class="run-date">${e(run.runDate)}</span><span class="run-sep">·</span>` : ""}
         ${run.paramsProfile ? `<span class="run-sep">·</span><span class="run-params">${renderRegistryLink("Params", run.paramsProfile, PARAMS_REGISTRY, "params")}</span>` : ""}
@@ -5388,10 +5764,21 @@ function renderProvenanceSection(desc) {
 function renderTraceSection(tasks) {
     const rows = tasks
         .map((t) => {
-            const sc = t.status === "COMPLETED" ? "task-ok" : t.status === "FAILED" ? "task-fail" : "task-other";
-            return `<tr>
+            const sc = t.retried
+                ? "task-retried"
+                : TRACE_DONE_STATUSES.has(t.status)
+                  ? "task-ok"
+                  : t.status === "FAILED"
+                    ? "task-fail"
+                    : "task-other";
+            const note = t.retried
+                ? ` <span class="task-note">${t.outOfMemory ? "out of memory, retried" : "retried"}</span>`
+                : t.outOfMemory
+                  ? ' <span class="task-note">out of memory</span>'
+                  : "";
+            return `<tr${t.retried ? ' class="trace-row-retried"' : ""}>
             <td>${e(t.name)}</td>
-            <td><span class="task-status ${sc}">${e(t.status)}</span></td>
+            <td><span class="task-status ${sc}">${e(t.status)}</span>${note}</td>
             <td class="mono">${e(t.exit)}</td>
             <td class="mono">${e(t.duration)}</td>
             <td class="mono">${e(t.realtime)}</td>
@@ -5441,6 +5828,7 @@ function renderLogSection(run, logFiles) {
         <span class="count-badge">${logFiles.length}</span>
     </summary>
     <div class="log-links">${buttons}</div>
+    ${isFailedStatus(run.status) && issueLogForRun(run) ? renderRunIssueSlot(run) : ""}
 </details>`;
 }
 
@@ -6186,8 +6574,9 @@ function renderGroupBadges(runs) {
     const f = runs.filter((r) => r.status === "failed").length;
     const q = runs.filter((r) => r.status === "queued").length;
     const st = runs.filter(isStalled).length;
-    const r = runs.filter((run) => run.status === "running" && !isStalled(run)).length;
-    const u = runs.length - s - f - q - st - r;
+    const l = runs.filter(isLost).length;
+    const r = runs.filter(isRunningNow).length;
+    const u = runs.length - s - f - q - st - l - r;
     const runsWithKnownByteCounts = runs.filter((run) => runByteCount(run) !== null).length;
     const totalBytes = sumRunByteCounts(runs);
     // A success count is provisional while any counted run's trace could still
@@ -6208,6 +6597,10 @@ function renderGroupBadges(runs) {
     if (st)
         parts.push(
             `<span class="gbadge gbadge-stalled" title="${st} stalled run${st !== 1 ? "s" : ""} (running for more than 24 hours)">${st}&thinsp;⚠</span>`
+        );
+    if (l)
+        parts.push(
+            `<span class="gbadge gbadge-lost" title="${l} lost run${l !== 1 ? "s" : ""} (task left the queue without uploading logs)">${l}&thinsp;⊘</span>`
         );
     if (s)
         parts.push(
@@ -7145,31 +7538,7 @@ function renderParamsGroup(paramsProfile, configHash, runs) {
 
 /* ─── Flat view rendering ───────────────────────────────────── */
 function renderFlatRunEntry(run) {
-    const stalled = isStalled(run);
-    const sc =
-        run.status === "success"
-            ? "status-success"
-            : run.status === "failed"
-              ? "status-failed"
-              : stalled
-                ? "status-stalled"
-                : run.status === "running"
-                  ? "status-running"
-                  : run.status === "queued"
-                    ? "status-queued"
-                    : "status-unknown";
-    const slbl =
-        run.status === "success"
-            ? "✓ Success"
-            : run.status === "failed"
-              ? "✗ Failed"
-              : stalled
-                ? "⚠ Stalled"
-                : run.status === "running"
-                  ? "▶ Running"
-                  : run.status === "queued"
-                    ? "⧗ Queued"
-                    : "? Unknown";
+    const { className: sc, label: slbl, title: stitle } = runStatusBadge(run);
 
     const { inlineLogs, buttonLogs } = splitRunLogFiles(run);
     const hasLogs = buttonLogs.length > 0;
@@ -7199,7 +7568,7 @@ function renderFlatRunEntry(run) {
 <div class="run-entry flat-run-entry ${sc}" data-run-key="${e(run.path)}">
     <div class="run-entry-header flat-run-header">
         <a class="dandi-view-link" href="${dandiBaseUrl(run.dandisetId)}/dandiset/${e(run.dandisetId)}" target="_blank" rel="noopener">${DANDI_ICON_HTML}Sourcedata&nbsp;↖</a>
-        <span class="status-badge ${sc}${run.statusProvisional ? " status-provisional" : ""}"${run.statusProvisional ? ' title="Pass/fail pending trace confirmation"' : ""}>${slbl}</span>
+        <span class="status-badge ${sc}${run.statusProvisional ? " status-provisional" : ""}"${run.statusProvisional ? ' title="Pass/fail pending trace confirmation"' : stitle ? ` title="${e(stitle)}"` : ""}>${slbl}</span>
         ${renderRunTags(run)}
         <span class="flat-run-context">
             <a class="flat-ctx-link" href="${e(neurosiftDandisetUrl(run.dandisetId))}" target="_blank" rel="noopener">${NEUROSIFT_ICON_HTML}Dandiset&nbsp;${e(run.dandisetId)}</a>
@@ -8487,8 +8856,13 @@ async function hydrateRunStatus(run) {
               ? parsed.status
               : "success"
           : deriveFlagStatus(run);
-    const failureStep =
-        run.stateFailureStep ?? (isFailedStatus(status) ? runFailureStep({ status, tasks: parsed.tasks }) : null);
+    // The trace tells an out-of-memory failure apart, which the table's
+    // failure step cannot, so it wins whenever it has tasks.
+    const failureStep = !isFailedStatus(status)
+        ? null
+        : parsed.tasks.length > 0
+          ? runFailureStep({ status, tasks: parsed.tasks })
+          : (run.stateFailureStep ?? runFailureStep({ status, tasks: [] }));
     Object.assign(run, {
         ...parsed,
         status,
@@ -8641,6 +9015,7 @@ function initHydrationPromotion() {
             const card = details.closest("[data-run-key]");
             // A card section opened: full promotion, including detail + QC.
             if (card) prioritizeRun(card.dataset.runKey, { reveal: true });
+            if (card && details.dataset.section === "logs") revealRunIssue(card.dataset.runKey);
         },
         true
     );
@@ -8822,7 +9197,7 @@ function getRunsInScope() {
 
 // Drop everything hydration attached to a run, resetting it to its
 // buildInitialRun shape except for the settled status fields: status,
-// failureStep, statusProvisional, and statusSettled survive so badges and
+// failureStep, memoryRetriedSteps, statusProvisional, and statusSettled survive so badges and
 // summary stats stay truthful without a refetch. The cleared queueing flags
 // make the run re-fetch once it matters again (re-entering the filtered set,
 // or a card reveal) — cheaply, via the persistent blob cache.
@@ -9000,7 +9375,7 @@ async function loadQueueData() {
         // from each entry's output_paths map. The per-run blob artifacts
         // (trace, dataset_description, quality_control, visualization_output)
         // hydrate in the background after render — see startHydration below.
-        const initialRuns = runs.map(buildInitialRun);
+        const initialRuns = markPendingReruns(runs.map(buildInitialRun));
 
         // Params/config alias resolution (filtering, registry links) needs the
         // registries from here on.
@@ -9109,6 +9484,10 @@ let _issuesIdleResolvers = [];
 let _issuesState = null;
 let _openIssueKeys = new Set();
 let _issuesToggleInit = false;
+// The group named by the page's `issue` param (a signature, as job cards link
+// to it): opened, highlighted, and scrolled to once it appears.
+let _focusedIssueKey = null;
+let _focusedIssueScrolled = false;
 
 // Pick the one line of a stderr/stdout tail that best names the failure.
 function pickKeyErrorLine(lines) {
@@ -9283,7 +9662,12 @@ async function scanRunIssue(run) {
 // run's failure step so the shared Failure Step filter applies here too.
 function applyIssueRecord(run, record) {
     run.issue = record;
-    run.failureStep = record.process ? classifyFailedTaskStep(record.process) : "other";
+    run.failureStep =
+        String(record.exitStatus) === OUT_OF_MEMORY_EXIT_CODE
+            ? OUT_OF_MEMORY_FAILURE_STEP
+            : record.process
+              ? classifyFailedTaskStep(record.process)
+              : "other";
     run.traceLoaded = true;
     run.statusSettled = true;
 }
@@ -9398,7 +9782,12 @@ function renderIssueJobsTable(group) {
 </table></div>`;
 }
 
-function renderIssueGroup(group, rank, scannedTotal, maxCount, filter) {
+// `options.embedded` renders the group inside a job card's logs section: no
+// Source chip (the card's page has one source), and its open state is kept by
+// the card's own section bookkeeping. `options.provisional` marks a count that
+// is still growing while other jobs' logs are read.
+function renderIssueGroup(group, rank, scannedTotal, maxCount, filter, options = {}) {
+    const { embedded = false, provisional = false } = options;
     const share = scannedTotal ? Math.round((group.count / scannedTotal) * 100) : 0;
     const width = maxCount ? Math.max(2, Math.round((group.count / maxCount) * 100)) : 0;
     const title = group.signature ?? "No error details found in the job's logs";
@@ -9409,16 +9798,22 @@ function renderIssueGroup(group, rank, scannedTotal, maxCount, filter) {
     };
     const chips = [
         renderIssueChips("Process", sortedCounts(group.processes), stepHref),
-        renderIssueChips("Exit", sortedCounts(group.exitStatuses)),
+        renderIssueChips("Exit", sortedCounts(group.exitStatuses), (exit) =>
+            String(exit) === OUT_OF_MEMORY_EXIT_CODE
+                ? narrowUrl({ ...filterNarrowParams(filter), failureStep: OUT_OF_MEMORY_FAILURE_STEP })
+                : null
+        ),
         renderIssueChips("Version", sortedCounts(group.versions), (version) =>
             narrowUrl({ ...filterNarrowParams(filter), pipelineVersion: version })
         ),
-        renderIssueChips(
-            "Source",
-            sortedCounts(group.sources),
-            (source) => narrowUrl({ ...filterNarrowParams(filter), source }),
-            (source) => ISSUE_SOURCE_LABELS[source] ?? source
-        ),
+        embedded
+            ? ""
+            : renderIssueChips(
+                  "Source",
+                  sortedCounts(group.sources),
+                  (source) => narrowUrl({ ...filterNarrowParams(filter), source }),
+                  (source) => ISSUE_SOURCE_LABELS[source] ?? source
+              ),
         renderIssueChips("Dandiset", sortedCounts(group.dandisets).slice(0, 8), (dandisetId) =>
             narrowUrl({ ...filterNarrowParams(filter, ["subject", "session"]), dandiset: dandisetId })
         ),
@@ -9427,12 +9822,19 @@ function renderIssueGroup(group, rank, scannedTotal, maxCount, filter) {
         group.firstSeen || group.lastSeen
             ? `<span class="issue-seen">${e(formatIssueDate(group.firstSeen))}${group.firstSeen !== group.lastSeen ? ` → ${e(formatIssueDate(group.lastSeen))}` : ""}</span>`
             : "";
-    const open = _openIssueKeys.has(group.key) ? " open" : "";
-    return `<li class="issue-group${group.signature === null ? " issue-group-nodetails" : ""}">
-<details class="issue-details" data-issue-key="${e(group.key)}"${open}>
+    const open = !embedded && _openIssueKeys.has(group.key) ? " open" : "";
+    const focused = !embedded && group.key === _focusedIssueKey ? " issue-group-focused" : "";
+    const countValue = provisional ? `≥${group.count}` : String(group.count);
+    const countLabel = `${group.count === 1 ? "job" : "jobs"}${provisional ? " so far" : ` · ${share}%`}`;
+    // Rendered into markup: coerce to an integer first.
+    const rankNumber = Math.max(0, Math.trunc(Number(rank)) || 0);
+    const rankHtml = rankNumber ? `<span class="issue-rank">#${rankNumber}</span>` : "";
+    const sectionAttr = embedded ? ' data-section="issue"' : "";
+    return `<li class="issue-group${group.signature === null ? " issue-group-nodetails" : ""}${focused}">
+<details class="issue-details" data-issue-key="${e(group.key)}"${sectionAttr}${open}>
     <summary class="issue-summary">
-        <span class="issue-rank">#${rank}</span>
-        <span class="issue-count"><span class="issue-count-value">${group.count}</span><span class="issue-count-label">${group.count === 1 ? "job" : "jobs"} · ${share}%</span></span>
+        ${rankHtml}
+        <span class="issue-count${provisional ? " issue-count-provisional" : ""}"><span class="issue-count-value">${e(countValue)}</span><span class="issue-count-label">${e(countLabel)}</span></span>
         <span class="issue-main">
             <code class="issue-message">${e(title)}</code>
             <span class="issue-bar" aria-hidden="true"><span class="issue-bar-fill" style="width: ${width}%"></span></span>
@@ -9487,7 +9889,8 @@ function renderIssuesPage(state) {
     const list = groups.length
         ? `<ol class="issue-list">${groups.map((group, i) => renderIssueGroup(group, i + 1, scannedRuns.length, maxCount, filter)).join("")}</ol>`
         : `<p class="issue-empty">${done ? "No failed jobs match the current filter." : "Scanning failed jobs' logs…"}</p>`;
-    document.getElementById("runs").innerHTML = `<section class="issues-page">
+    const runsEl = document.getElementById("runs");
+    runsEl.innerHTML = `<section class="issues-page">
     <p class="issue-intro">Failed jobs grouped by the error that ended them. Each group's message is normalized (paths, ids, hashes, and numbers collapsed); expand a group for the affected jobs and their logs.${
         done
             ? ""
@@ -9495,6 +9898,27 @@ function renderIssuesPage(state) {
     }</p>
     ${list}
 </section>`;
+    scrollToFocusedIssue(runsEl);
+}
+
+function scrollToFocusedIssue(container) {
+    if (_focusedIssueKey === null || _focusedIssueScrolled) return;
+    const details = [...container.querySelectorAll(".issue-details")].find(
+        (el) => el.dataset.issueKey === _focusedIssueKey
+    );
+    if (!details) return;
+    _focusedIssueScrolled = true;
+    details.scrollIntoView?.({ block: "start" });
+}
+
+// Link to the Common Issues page opened at one signature's group, from the
+// same source as the job (whose card counted its peers in that source only).
+function issuesPageHref(signature, source) {
+    const sp = new URLSearchParams();
+    sp.set("view", "issues");
+    if (source) sp.set("source", source);
+    sp.set("issue", signature);
+    return `?${sp.toString()}`;
 }
 
 function scheduleIssuesRender() {
@@ -9540,6 +9964,9 @@ async function loadIssuesData() {
     _issuesState = null;
     _activeFilterKey = null; // filter changes reload the page (no in-page navigation here)
     initIssueToggles();
+    _focusedIssueKey = new URLSearchParams(window.location.search).get("issue");
+    _focusedIssueScrolled = false;
+    if (_focusedIssueKey !== null) _openIssueKeys.add(_focusedIssueKey);
 
     try {
         const registriesReady = ensureRegistriesLoaded();
@@ -9553,7 +9980,7 @@ async function loadIssuesData() {
             })
         );
         await registriesReady;
-        const allRuns = states.flat().map(buildInitialRun);
+        const allRuns = markPendingReruns(states.flat().map(buildInitialRun));
         // Same scope as the dashboard: internal test runs stay out of the main
         // queue's failures; the archive is shown as-is.
         const failedRuns = allRuns.filter(
@@ -9599,6 +10026,192 @@ async function loadIssuesData() {
         showError(err.message || "An unexpected error occurred.");
         for (const resolve of _issuesIdleResolvers.splice(0)) resolve();
     }
+}
+
+/* ─── Common issue on a failed job's card ───────────────────── */
+// Opening a failed job's Logs section reads its terminal error the way the
+// Common Issues page does and, when other failed jobs in view share the
+// signature, shows that page's card for the group. Counting the peers needs
+// their records too: cached ones are used at once, and the rest are read by a
+// background scan of the failed jobs in view (the opened job first, then those
+// matching the filter), started only by that first open.
+const COMMON_ISSUE_MIN_JOBS = 2;
+
+let _runIssueScan = null;
+let _runIssueRefreshTimer = null;
+let _runIssueIdleResolvers = [];
+
+function runIssueSource() {
+    return _viewMode === "archive" ? "archive" : "main";
+}
+
+// The failed jobs in view that have a log to read, as of the scan's start.
+function runIssuePopulation() {
+    return _runsInScope.filter((run) => isFailedStatus(run.status) && issueLogForRun(run));
+}
+
+function revealRunIssue(runKey) {
+    const run = _runsInScope.find((r) => r.path === runKey);
+    if (!run || !isFailedStatus(run.status) || !issueLogForRun(run)) return;
+    let scan = _runIssueScan;
+    if (!scan || scan.scope !== _runsInScope) {
+        scan = startRunIssueScan();
+    }
+    if (!scan.members.has(run)) {
+        // Settled as failed after the scan began: count it in.
+        scan.members.add(run);
+        scan.total++;
+        run.source ??= runIssueSource();
+        if (run.issue) scan.scanned++;
+        else scan.queue.unshift(run);
+    } else if (scan.queue.includes(run)) {
+        scan.queue = [run, ...scan.queue.filter((r) => r !== run)];
+    }
+    reviveRunIssueWorkers(scan);
+    refreshRunIssueSlots();
+}
+
+function startRunIssueScan() {
+    const population = runIssuePopulation();
+    const source = runIssueSource();
+    const filtered = new Set(_filteredRuns);
+    const queue = [];
+    let scanned = 0;
+    for (const run of population) {
+        run.source ??= source;
+        if (!run.issue) {
+            const log = issueLogForRun(run);
+            const cached = readCachedIssueRecord(log.url);
+            if (cached) run.issue = cached;
+        }
+        if (run.issue) scanned++;
+        else queue.push(run);
+    }
+    queue.sort((a, b) => Number(filtered.has(b)) - Number(filtered.has(a)));
+    const scan = {
+        scope: _runsInScope,
+        members: new Set(population),
+        queue,
+        scanned,
+        total: population.length,
+        active: 0,
+        done: false,
+    };
+    _runIssueScan = scan;
+    if (queue.length === 0) finishRunIssueScan(scan);
+    return scan;
+}
+
+function reviveRunIssueWorkers(scan) {
+    if (scan.queue.length > 0) scan.done = false;
+    const needed = Math.min(ISSUES_SCAN_CONCURRENCY, scan.queue.length) - scan.active;
+    for (let i = 0; i < needed; i++) runIssueWorker(scan);
+}
+
+async function runIssueWorker(scan) {
+    scan.active++;
+    try {
+        while (scan === _runIssueScan && scan.queue.length > 0) {
+            const run = scan.queue.shift();
+            const record = await scanRunIssue(run);
+            if (scan !== _runIssueScan) return;
+            run.issue = record;
+            scan.scanned++;
+            scheduleRunIssueRefresh();
+        }
+    } finally {
+        scan.active--;
+        if (scan === _runIssueScan && scan.active === 0 && scan.queue.length === 0) finishRunIssueScan(scan);
+    }
+}
+
+function finishRunIssueScan(scan) {
+    scan.done = true;
+    if (_runIssueRefreshTimer !== null) {
+        clearTimeout(_runIssueRefreshTimer);
+        _runIssueRefreshTimer = null;
+    }
+    refreshRunIssueSlots();
+    for (const resolve of _runIssueIdleResolvers.splice(0)) resolve();
+}
+
+// Resolves once the card scan has read every queued log (tests and debugging).
+function runIssueScanIdle() {
+    if (!_runIssueScan || _runIssueScan.done) return Promise.resolve();
+    return new Promise((resolve) => _runIssueIdleResolvers.push(resolve));
+}
+
+function scheduleRunIssueRefresh() {
+    if (_runIssueRefreshTimer !== null) return;
+    _runIssueRefreshTimer = setTimeout(() => {
+        _runIssueRefreshTimer = null;
+        refreshRunIssueSlots();
+    }, ISSUE_RENDER_THROTTLE_MS);
+}
+
+function runIssueGroups() {
+    const scan = _runIssueScan;
+    if (!scan || scan.scope !== _runsInScope) return [];
+    const groups = groupIssues([...scan.members].filter((run) => run.issue));
+    return groups;
+}
+
+// Re-render every card slot in the DOM in place, keeping an expanded group open.
+function refreshRunIssueSlots() {
+    const runsEl = document.getElementById("runs");
+    if (!runsEl) return;
+    const slots = runsEl.querySelectorAll(".run-issue-slot");
+    if (slots.length === 0) return;
+    const groups = runIssueGroups();
+    for (const slot of slots) {
+        const runKey = slot.closest("[data-run-key]")?.dataset.runKey;
+        const run = _runsInScope.find((r) => r.path === runKey);
+        if (!run) continue;
+        const wasOpen = slot.querySelector("details.issue-details")?.open ?? false;
+        slot.innerHTML = renderRunIssueBody(run, groups);
+        if (wasOpen) slot.querySelector("details.issue-details")?.setAttribute("open", "");
+    }
+}
+
+function renderRunIssueSlot(run) {
+    return `<div class="run-issue-slot">${renderRunIssueBody(run, runIssueGroups())}</div>`;
+}
+
+function renderRunIssueBody(run, groups) {
+    const scan = _runIssueScan && _runIssueScan.scope === _runsInScope ? _runIssueScan : null;
+    if (!scan) return "";
+    const progress = `${scan.scanned} of ${scan.total} failed jobs' logs read`;
+    if (!run.issue) {
+        return `<p class="run-issue-status">Reading this job's log for the error that ended it…</p>`;
+    }
+    if (!run.issue.signature) return "";
+    const real = groups.filter((group) => group.signature !== null);
+    const index = real.findIndex((group) => group.key === run.issue.signature);
+    const group = real[index];
+    if (!group) return "";
+    if (group.count < COMMON_ISSUE_MIN_JOBS) {
+        const verdict = scan.done
+            ? "No other failed job here ended with this error."
+            : `Checking whether other failed jobs ended with this error (${progress})…`;
+        return `<div class="run-issue run-issue-unique">
+    <p class="run-issue-status">${e(verdict)}</p>
+    <code class="issue-message">${e(run.issue.signature)}</code>
+</div>`;
+    }
+    const scannedTotal = groups.reduce((sum, g) => sum + g.count, 0);
+    const provisional = !scan.done;
+    const card = renderIssueGroup(group, provisional ? null : index + 1, scannedTotal, real[0].count, parseFilter(), {
+        embedded: true,
+        provisional,
+    });
+    return `<div class="run-issue">
+    <div class="run-issue-head">
+        <span class="run-issue-title">Common issue</span>
+        ${provisional ? `<span class="run-issue-progress">Counting: ${e(progress)}</span>` : ""}
+        <a class="run-issue-link" href="${e(issuesPageHref(group.signature, runIssueSource()))}">Open in Common Issues →</a>
+    </div>
+    <ul class="issue-list run-issue-list">${card}</ul>
+</div>`;
 }
 
 /* ─── Main ──────────────────────────────────────────────────── */
@@ -9757,6 +10370,7 @@ if (typeof module !== "undefined" && module.exports) {
         searchTextToUrl,
         blobMemoryCacheStats,
         buildInitialRun,
+        markPendingReruns,
         buildRunPath,
         cachedFetch,
         cancelHydration,
@@ -9814,6 +10428,12 @@ if (typeof module !== "undefined" && module.exports) {
         renderStatusPage,
         stopMonitors,
         summarizeSqueueJobs,
+        squeueArrayTaskStates,
+        liveQueueFromSnapshot,
+        setLiveQueue,
+        liveTaskState,
+        isLost,
+        runStatusBadge,
         archiveStateCacheKey,
         fetchSlurmLogs,
         fetchVisualizationData,
@@ -9877,6 +10497,12 @@ if (typeof module !== "undefined" && module.exports) {
         loadIssuesData,
         renderIssuesPage,
         issuesScanIdle,
+        issuesPageHref,
+        renderIssueGroup,
+        renderRunIssueBody,
+        revealRunIssue,
+        runIssueScanIdle,
+        COMMON_ISSUE_MIN_JOBS,
         ISSUE_SOURCE_LABELS,
         TEST_DANDISETS,
         DANDISET_SUBJECT_DEFAULTS,

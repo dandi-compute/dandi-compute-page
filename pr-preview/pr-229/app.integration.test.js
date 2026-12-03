@@ -13,6 +13,7 @@ const {
     renderFilterBanner,
     searchTextToUrl,
     renderSummary,
+    setLiveQueue,
     showDiffResults,
     showError,
     showLoading,
@@ -131,6 +132,28 @@ describe("app integration behavior", () => {
         expect(document.getElementById("summary").innerHTML).not.toContain("30 B");
     });
 
+    it("marks the summary provisional while successful runs await their trace", () => {
+        renderSummary([
+            { status: "success", assetSizeBytes: 10, statusProvisional: true },
+            { status: "success", assetSizeBytes: 10, statusProvisional: false },
+            { status: "failed" },
+        ]);
+
+        const summary = document.getElementById("summary");
+        expect(summary.querySelector(".stat-success").className).toContain("summary-provisional");
+        expect(summary.querySelector(".stat-failed").className).toContain("summary-provisional");
+        expect(summary.querySelector(".stat-bytes").className).toContain("summary-provisional");
+        expect(summary.querySelector(".stat-confirming .stat-value").textContent).toBe("1");
+    });
+
+    it("shows a settled summary once every successful run is confirmed", () => {
+        renderSummary([{ status: "success", assetSizeBytes: 10, statusProvisional: false }, { status: "failed" }]);
+
+        const summary = document.getElementById("summary");
+        expect(summary.querySelector(".summary-provisional")).toBeNull();
+        expect(summary.querySelector(".stat-confirming")).toBeNull();
+    });
+
     it("hides summary DATA PROCESSED when only failed runs have byte metadata", () => {
         renderSummary([
             { status: "failed", assetSizeBytes: 20 },
@@ -189,6 +212,31 @@ describe("app integration behavior", () => {
         const stalledValue = summary.querySelector(".stat-stalled .stat-value").textContent;
         expect(runningValue).toBe("1");
         expect(stalledValue).toBe("⚠ 2");
+        expect(summary.innerHTML).not.toContain("Unknown");
+    });
+
+    it("counts lost runs apart from running ones and links to them", () => {
+        const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+        const claimed = (claim) => ({
+            status: "running",
+            hasBeenSubmitted: true,
+            hasLogs: false,
+            hasOutput: false,
+            claim,
+            createdAt: hourAgo,
+            submittedAt: hourAgo,
+        });
+        setLiveQueue({ takenAt: Date.now(), tasks: new Map([["31036014_1", "R"]]) });
+        try {
+            renderSummary([claimed("31036014_1"), claimed("31036014_2"), claimed("31036014_3")]);
+        } finally {
+            setLiveQueue(null);
+        }
+
+        const summary = document.getElementById("summary");
+        expect(summary.querySelector(".stat-running .stat-value").textContent).toBe("1");
+        expect(summary.querySelector(".stat-lost .stat-value").textContent).toBe("2");
+        expect(summary.querySelector(".stat-lost").getAttribute("href")).toContain("status=lost");
         expect(summary.innerHTML).not.toContain("Unknown");
     });
 
@@ -677,6 +725,128 @@ describe("progressive queue loading", () => {
         expect(card.dataset.runKey).toBeTruthy();
         expect(document.getElementById("runs").style.display).toBe("");
         expect(document.getElementById("summary").innerHTML).toContain("Total Runs");
+    });
+
+    describe("settling capsules by each step's last attempt", () => {
+        const TRACE_HEADER = "task_id\tname\tstatus\texit\tsubmit\tduration";
+        const TRACE_RESUMED = [
+            TRACE_HEADER,
+            "1\tjob_dispatch (job-dispatch)\tCACHED\t0\t2026-10-01 05:17:05.003\t1m 9s",
+            "2\tpreprocessing (preprocessing)\tCACHED\t0\t2026-10-01 14:57:07.602\t15h 13m 25s",
+            "3\tcuration (curation)\tCOMPLETED\t0\t2026-10-02 06:00:00.000\t5m",
+        ].join("\n");
+        const TRACE_MEMORY_RETRIED = [
+            TRACE_HEADER,
+            "1\tjob_dispatch (job-dispatch)\tCOMPLETED\t0\t2026-10-01 05:00:00.000\t1m",
+            "2\tpreprocessing (preprocessing)\tFAILED\t137\t2026-10-01 05:01:00.000\t30m",
+            "3\tpreprocessing (preprocessing)\tCOMPLETED\t0\t2026-10-01 05:31:02.000\t40m",
+            "4\tspikesort (spikesort)\tFAILED\t1\t2026-10-01 06:11:03.000\t2h",
+            "5\tspikesort (spikesort)\tCOMPLETED\t0\t2026-10-01 08:11:04.000\t2h",
+        ].join("\n");
+        const TRACE_OUT_OF_MEMORY = [
+            TRACE_HEADER,
+            "1\tjob_dispatch (job-dispatch)\tCOMPLETED\t0\t2026-10-01 05:00:00.000\t1m",
+            "2\tvisualization (visualization)\tFAILED\t137\t2026-10-01 05:01:00.000\t7m",
+            "3\tvisualization (visualization)\tFAILED\t137\t2026-10-01 05:08:01.000\t7m",
+        ].join("\n");
+        const longAgo = () => new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+
+        async function loadWithTrace(traceText, overrides = {}) {
+            const { entry, urls } = withArtifacts(makeEntry({ created_at: longAgo(), ...overrides }), {
+                trace: newBlobId(),
+            });
+            seedQueueState([entry]);
+            installFetch(new Map([[urls.trace, () => new Response(traceText, { status: 200 })]]));
+            await loadQueueData();
+            await hydrationIdle();
+            return document.querySelector("#runs .run-entry");
+        }
+
+        it.each([
+            ["a resumed capsule with cached steps", TRACE_RESUMED, "status-success", "✓ Success", null],
+            ["a capsule retried for memory", TRACE_MEMORY_RETRIED, "status-success", "✓ Success", "2 steps retried"],
+            [
+                "a capsule whose last attempt ran out of memory",
+                TRACE_OUT_OF_MEMORY,
+                "status-failed",
+                "✗ Failed",
+                "out of memory",
+            ],
+        ])("shows %s", async (_label, traceText, expectedClass, expectedBadge, expectedMemoryTag) => {
+            const card = await loadWithTrace(traceText);
+            expect(card.className).toContain(expectedClass);
+            expect(card.querySelector(".status-badge").textContent.trim()).toBe(expectedBadge);
+            const memoryTag = card.querySelector(".run-tag-memory .run-tag-value");
+            expect(memoryTag?.textContent ?? null).toBe(expectedMemoryTag);
+        });
+
+        it("strikes retried attempts out of the step table", async () => {
+            const card = await loadWithTrace(TRACE_MEMORY_RETRIED);
+            const retriedRows = card.querySelectorAll('details[data-section="trace"] tr.trace-row-retried');
+            expect([...retriedRows].map((row) => row.querySelector(".task-note").textContent)).toEqual([
+                "out of memory, retried",
+                "out of memory, retried",
+            ]);
+        });
+
+        it("narrows the dashboard to capsules that ran out of memory", async () => {
+            const oom = withArtifacts(makeEntry({ subject: "oom" }), { trace: newBlobId() });
+            const retried = withArtifacts(makeEntry({ subject: "retried" }), { trace: newBlobId() });
+            seedQueueState([oom.entry, retried.entry]);
+            installFetch(
+                new Map([
+                    [oom.urls.trace, () => new Response(TRACE_OUT_OF_MEMORY, { status: 200 })],
+                    [retried.urls.trace, () => new Response(TRACE_MEMORY_RETRIED, { status: 200 })],
+                ])
+            );
+            window.history.replaceState(null, "", "/?failureStep=out-of-memory");
+
+            await loadQueueData();
+            await hydrationIdle();
+
+            const cards = [...document.querySelectorAll("#runs .run-entry")];
+            expect(cards.map((card) => card.dataset.runKey)).toEqual([oom.path]);
+        });
+
+        it("links a failed capsule to a later queued job for the same recording", async () => {
+            const failed = makeEntry({
+                created_at: longAgo(),
+                has_output: false,
+                has_logs: true,
+                dandi_path: "sub-rerun/sub-rerun_ecephys.nwb",
+            });
+            const rerun = makeEntry({
+                created_at: new Date().toISOString(),
+                params: "e4f6753",
+                has_been_submitted: false,
+                has_output: false,
+                has_logs: false,
+                dandi_path: "sub-rerun/sub-rerun_ecephys.nwb",
+            });
+            seedQueueState([failed, rerun]);
+            installFetch(new Map());
+            await loadQueueData();
+            await hydrationIdle();
+
+            const cards = [...document.querySelectorAll("#runs .run-entry")];
+            const tags = cards.map((card) => card.querySelector(".run-tag-rerun .run-tag-value")?.textContent ?? null);
+            const badges = cards.map((card) => card.querySelector(".status-badge").textContent.trim());
+            expect(Object.fromEntries(badges.map((badge, i) => [badge, tags[i]]))).toEqual({
+                "✗ Failed": "pending",
+                "⧗ Queued": null,
+            });
+            const link = cards[badges.indexOf("✗ Failed")].querySelector(".run-tag-rerun").getAttribute("href");
+            expect(new URLSearchParams(link.split("?")[1]).get("q")).toBe("job-000000000001");
+        });
+
+        it("still calls a capsule that has been running for over a day stalled", async () => {
+            seedQueueState([makeEntry({ created_at: longAgo(), has_output: false, has_logs: false })]);
+            installFetch(new Map());
+            await loadQueueData();
+            await hydrationIdle();
+            const card = document.querySelector("#runs .run-entry");
+            expect(card.querySelector(".status-badge").textContent.trim()).toBe("⚠ Stalled");
+        });
     });
 
     it("refines status via hydration without collapsing open sections", async () => {
@@ -1453,7 +1623,15 @@ describe("progressive queue loading", () => {
 });
 
 describe("common issues page", () => {
-    const { clearBlobMemoryCache, loadIssuesData, issuesScanIdle, renderIssuesPage } = require("./app");
+    const {
+        clearBlobMemoryCache,
+        COMMON_ISSUE_MIN_JOBS,
+        issuesPageHref,
+        loadIssuesData,
+        issuesScanIdle,
+        renderIssuesPage,
+        runIssueScanIdle,
+    } = require("./app");
     const MAIN_MANIFEST_URL = "https://dandiarchive.s3.amazonaws.com/dandisets/001697/draft/assets.jsonld";
     const ARCHIVE_MANIFEST_URL = "https://dandiarchive.s3.amazonaws.com/dandisets/001873/draft/assets.jsonld";
     const blobUrlFor = (id) => `https://dandiarchive.s3.amazonaws.com/blobs/${id.slice(0, 3)}/${id.slice(3, 6)}/${id}`;
@@ -1721,6 +1899,137 @@ describe("common issues page", () => {
         await issuesScanIdle();
         expect(logFetches()).toBe(2);
         expect([...document.querySelectorAll(".issue-group")]).toHaveLength(2);
+    });
+
+    it("opens, highlights, and scrolls to the group named by the issue param", async () => {
+        const signature = "ValueError: No spikes detected (<n> found)";
+        window.history.replaceState(null, "", `/${issuesPageHref(signature, "main")}`);
+        const scrolled = vi.fn();
+        const original = Element.prototype.scrollIntoView;
+        Element.prototype.scrollIntoView = scrolled;
+        installFetch(MAIN(), ARCHIVE());
+        try {
+            await loadIssuesData();
+            await issuesScanIdle();
+        } finally {
+            Element.prototype.scrollIntoView = original;
+        }
+
+        const focused = document.querySelectorAll(".issue-group-focused");
+        expect(focused).toHaveLength(1);
+        expect(focused[0].querySelector(".issue-message").textContent).toBe(signature);
+        expect(focused[0].querySelector("details").open).toBe(true);
+        expect(scrolled).toHaveBeenCalledTimes(1);
+    });
+
+    describe("on a failed job's dashboard card", () => {
+        const DASHBOARD = () =>
+            tablesFor("ccc", [
+                {
+                    id: "job-000000000011",
+                    dandiset: "000111",
+                    subject: "a",
+                    version: "1.4.0",
+                    status: "failed",
+                    log: logFor("preprocessing", "ValueError: No spikes detected (0 found)"),
+                },
+                {
+                    id: "job-000000000012",
+                    dandiset: "000111",
+                    subject: "b",
+                    version: "1.4.0",
+                    status: "failed",
+                    log: logFor("preprocessing", "ValueError: No spikes detected (7 found)"),
+                },
+                {
+                    id: "job-000000000013",
+                    dandiset: "000222",
+                    subject: "c",
+                    version: "1.4.0",
+                    status: "failed",
+                    log: logFor("job_dispatch", "RuntimeError: something only this job hit"),
+                },
+                {
+                    id: "job-000000000014",
+                    dandiset: "000222",
+                    subject: "d",
+                    version: "1.4.0",
+                    status: "successful",
+                    log: "all good",
+                },
+            ]);
+        const logFetches = () => global.fetch.mock.calls.filter(([u]) => String(u).includes("ccclog")).length;
+        const cardFor = (subject) =>
+            [...document.querySelectorAll(".run-entry")].find((card) =>
+                card.dataset.runKey.includes(`sub-${subject}/`)
+            );
+
+        async function openLogs(subject) {
+            const logs = cardFor(subject).querySelector('details[data-section="logs"]');
+            logs.open = true;
+            logs.dispatchEvent(new Event("toggle"));
+            await runIssueScanIdle();
+            return cardFor(subject);
+        }
+
+        beforeEach(async () => {
+            window.history.replaceState(null, "", "/?view=dashboard");
+            installFetch(DASHBOARD(), tablesFor("ddd", []));
+            initHydrationPromotion();
+            await loadQueueData();
+            await hydrationIdle();
+        });
+
+        afterEach(() => cancelHydration());
+
+        it("reads no logs until a failed job's Logs section is opened", async () => {
+            expect(logFetches()).toBe(0);
+            expect(document.querySelectorAll(".run-issue")).toHaveLength(0);
+            expect(cardFor("d").querySelector(".run-issue-slot")).toBeNull();
+        });
+
+        it("shows the shared group's summary card, linked to the Common Issues page", async () => {
+            const card = await openLogs("a");
+
+            // Only the three failed jobs' logs, never the successful one's.
+            expect(logFetches()).toBe(3);
+            const issue = card.querySelector(".run-issue");
+            expect(issue.querySelector(".issue-message").textContent).toBe(
+                "ValueError: No spikes detected (<n> found)"
+            );
+            expect(issue.querySelector(".issue-count-value").textContent).toBe(String(COMMON_ISSUE_MIN_JOBS));
+            expect(issue.querySelector(".issue-rank").textContent).toBe("#1");
+            expect(issue.querySelectorAll(".issue-jobs tbody tr")).toHaveLength(2);
+            expect(issue.querySelector(".run-issue-progress")).toBeNull();
+            const href = new URLSearchParams(issue.querySelector(".run-issue-link").getAttribute("href"));
+            expect(Object.fromEntries(href)).toEqual({
+                view: "issues",
+                source: "main",
+                issue: "ValueError: No spikes detected (<n> found)",
+            });
+            // The peer's card picked up the same group from the shared scan.
+            expect(cardFor("b").querySelector(".run-issue .issue-count-value").textContent).toBe("2");
+        });
+
+        it("notes when no other failed job shares the error", async () => {
+            const card = await openLogs("c");
+
+            expect(card.querySelector(".run-issue-list")).toBeNull();
+            expect(card.querySelector(".run-issue-unique .run-issue-status").textContent).toBe(
+                "No other failed job here ended with this error."
+            );
+        });
+
+        it("reuses cached records instead of refetching the logs", async () => {
+            await openLogs("a");
+            expect(logFetches()).toBe(3);
+
+            await loadQueueData();
+            await hydrationIdle();
+            await openLogs("a");
+            expect(logFetches()).toBe(3);
+            expect(cardFor("a").querySelector(".run-issue .issue-count-value").textContent).toBe("2");
+        });
     });
 
     it("renders an empty state and shows errors from the state fetch", async () => {
