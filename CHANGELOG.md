@@ -23,6 +23,7 @@
 
 ### 🐛 Bug Fix
 
+- Read the Blob heads section's sizes from the backup dashboard on the global logs' `backup-status` branch, where the runner now publishes it, instead of dandi/backup-status. ([#237](https://github.com/dandi-compute/dandi-compute-page/pull/237))
 - Read the Blob heads section's partition spec from dandi-compute-core, where the S3 backup moved, instead of the archived simple-s3-backup. ([#236](https://github.com/dandi-compute/dandi-compute-page/pull/236))
 - Fixed job cards reading "Running" when their claimed array task had left the SLURM queue without uploading logs. They now read "Lost", which the summary counts and `status:lost` filters, and only a job whose task the live squeue snapshot still lists reads "Running". ([#234](https://github.com/dandi-compute/dandi-compute-page/pull/234))
 - Fixed the dashboard summary changing after load by taking each job's status and failure step from a trace-aware `jobs.tsv` at first render. ([#235](https://github.com/dandi-compute/dandi-compute-page/pull/235))
