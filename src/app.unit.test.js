@@ -7,6 +7,7 @@ const {
     parseSearchTerms,
     pipelineDisplayName,
     renderRunTags,
+    markPendingReruns,
     searchTermsToParams,
     buildInitialRun,
     buildRunPath,
@@ -63,6 +64,12 @@ const {
     qosUsage,
     parseLimits,
     stopMonitors,
+    squeueArrayTaskStates,
+    liveQueueFromSnapshot,
+    setLiveQueue,
+    liveTaskState,
+    isLost,
+    runStatusBadge,
     summarizeSqueueJobs,
     archiveStateCacheKey,
     fetchSlurmLogs,
@@ -413,6 +420,214 @@ describe("app unit behavior", () => {
         expect(parsed.status).toBe("failed");
         expect(parsed.tasks).toHaveLength(2);
         expect(parsed.tasks[1]).toMatchObject({ name: "step-two", status: "FAILED" });
+    });
+
+    const TRACE_HEADER = "task_id\tname\tstatus\texit\tsubmit\tduration";
+    const traceOf = (...rows) => [TRACE_HEADER, ...rows.map((row) => row.join("\t"))].join("\n");
+
+    describe("parseTrace settles each step by its last attempt", () => {
+        it.each([
+            [
+                "a resumed run with cached steps",
+                traceOf(
+                    ["1", "job_dispatch", "CACHED", "0", "2026-10-01 05:17:05.003", "1m 9s"],
+                    ["2", "curation", "COMPLETED", "0", "2026-10-01 06:00:00.000", "5m"]
+                ),
+                "success",
+                0,
+            ],
+            [
+                "a step retried after running out of memory",
+                traceOf(
+                    ["1", "preprocessing", "FAILED", "137", "2026-10-01 05:00:00.000", "10m 5s"],
+                    ["2", "preprocessing", "COMPLETED", "0", "2026-10-01 05:10:06.000", "20m"]
+                ),
+                "success",
+                1,
+            ],
+            [
+                "a pool worker killed, then retried",
+                traceOf(
+                    ["1", "postprocessing", "FAILED", "1", "2026-10-01 05:00:00.000", "1h 2m"],
+                    ["2", "postprocessing", "FAILED", "137", "2026-10-01 06:02:00.500", "1h"],
+                    ["3", "postprocessing", "COMPLETED", "0", "2026-10-01 07:02:01.000", "1h"]
+                ),
+                "success",
+                1,
+            ],
+            [
+                "a last attempt that still ran out of memory",
+                traceOf(
+                    ["1", "visualization", "FAILED", "137", "2026-10-01 05:00:00.000", "7m 30s"],
+                    ["2", "visualization", "FAILED", "137", "2026-10-01 05:07:31.000", "7m 30s"]
+                ),
+                "failed",
+                1,
+            ],
+            [
+                // Parallel instances share a name but go in together, so the
+                // later ones aren't retries of the one that failed.
+                "a failed parallel instance that was never retried",
+                traceOf(
+                    ["24", "quality_control", "COMPLETED", "0", "2026-07-05 09:31:27.115", "1m 4s"],
+                    ["26", "quality_control", "FAILED", "-", "2026-07-05 09:31:26.951", "8m 15s"],
+                    ["27", "quality_control", "COMPLETED", "0", "2026-07-05 09:31:27.249", "1m 4s"]
+                ),
+                "failed",
+                0,
+            ],
+            [
+                "a run whose other steps were aborted",
+                traceOf(
+                    ["1", "nwb_units", "FAILED", "1", "2026-10-10 05:47:14.846", "1m 9s"],
+                    ["2", "quality_control", "ABORTED", "-", "2026-10-10 05:47:14.695", "-"]
+                ),
+                "failed",
+                0,
+            ],
+            [
+                "a step with no final row yet",
+                traceOf(["1", "spikesort", "SUBMITTED", "-", "2026-10-01 05:00:00.000", "-"]),
+                "running",
+                0,
+            ],
+        ])("reads %s", (_label, trace, expectedStatus, expectedRetriedSteps) => {
+            const parsed = parseTrace(trace);
+            expect(parsed.status).toBe(expectedStatus);
+            expect(parsed.memoryRetriedSteps).toBe(expectedRetriedSteps);
+        });
+
+        it("marks retried attempts in the task table", () => {
+            const parsed = parseTrace(
+                traceOf(
+                    ["1", "preprocessing", "FAILED", "137", "2026-10-01 05:00:00.000", "10m"],
+                    ["2", "preprocessing", "COMPLETED", "0", "2026-10-01 05:10:01.000", "20m"]
+                )
+            );
+            expect(parsed.tasks.map((task) => [task.retried, task.outOfMemory])).toEqual([
+                [true, true],
+                [false, false],
+            ]);
+        });
+
+        it.each([
+            [
+                "the attempt column",
+                "task_id\tname\tstatus\texit\tattempt\n1\tsort\tFAILED\t137\t1\n2\tsort\tCOMPLETED\t0\t2",
+            ],
+            [
+                "task order when the trace has no times",
+                "task_id\tname\tstatus\texit\n1\tsort\tFAILED\t137\n2\tsort\tCOMPLETED\t0",
+            ],
+        ])("pairs retries by %s", (_label, trace) => {
+            const parsed = parseTrace(trace);
+            expect(parsed.status).toBe("success");
+            expect(parsed.memoryRetriedSteps).toBe(1);
+        });
+
+        it("doesn't take another instance's next attempt for a retry", () => {
+            const trace = "task_id\tname\tstatus\texit\tattempt\n1\tsort\tFAILED\t137\t1\n2\tsort\tCOMPLETED\t0\t1";
+            expect(parseTrace(trace).status).toBe("failed");
+        });
+    });
+
+    it.each([
+        [
+            "a last attempt killed for lack of memory",
+            [{ name: "visualization", status: "FAILED", exit: "137", outOfMemory: true }],
+            "out-of-memory",
+        ],
+        [
+            "a failure after a memory retry succeeded elsewhere",
+            [
+                { name: "preprocessing", status: "FAILED", exit: "137", retried: true, outOfMemory: true },
+                { name: "preprocessing", status: "COMPLETED", exit: "0" },
+                { name: "post_process", status: "FAILED", exit: "1" },
+            ],
+            "post-processing",
+        ],
+    ])("derives the failure step of %s", (_label, tasks, expectedStep) => {
+        expect(runFailureStep({ status: "failed", tasks })).toBe(expectedStep);
+    });
+
+    it("filters runs by the out-of-memory failure category", () => {
+        const runs = [
+            { status: "failed", failureStep: "out-of-memory", id: 1 },
+            { status: "failed", failureStep: "pre-processing", id: 2 },
+            { status: "success", failureStep: null, memoryRetriedSteps: 2, id: 3 },
+        ];
+        expect(applyFilter(runs, { failureStep: "out-of-memory" })).toEqual([runs[0]]);
+        expect(applyFilter(runs, { failureStep: "exclude-job-dispatch" })).toEqual([runs[0], runs[1]]);
+    });
+
+    it.each([
+        ["a failed run out of memory", { status: "failed", failureStep: "out-of-memory" }, "out of memory", true],
+        ["a success with one memory retry", { status: "success", memoryRetriedSteps: 1 }, "1 step retried", false],
+        ["a success with memory retries", { status: "success", memoryRetriedSteps: 3 }, "3 steps retried", false],
+    ])("tags %s", (_label, run, expectedText, expectedLink) => {
+        const host = document.createElement("div");
+        host.innerHTML = renderRunTags(run);
+        const tag = host.querySelector(".run-tag-memory");
+        expect(tag.querySelector(".run-tag-value").textContent).toBe(expectedText);
+        expect(tag.tagName === "A").toBe(expectedLink);
+        if (expectedLink) expect(tag.getAttribute("href")).toContain("failureStep=out-of-memory");
+    });
+
+    it.each([
+        ["a success without retries", { status: "success", memoryRetriedSteps: 0 }],
+        ["a failure in another category", { status: "failed", failureStep: "pre-processing" }],
+    ])("leaves %s untagged", (_label, run) => {
+        expect(renderRunTags(run)).toBe("");
+    });
+
+    describe("markPendingReruns", () => {
+        const hoursAgo = (hours) => new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
+        const job = (jobId, status, createdAt, overrides = {}) => ({
+            jobId,
+            status,
+            createdAt,
+            dandisetId: "001275",
+            dandiPath: "sub-a/sub-a_ecephys.nwb",
+            pipelineName: "aind+ephys",
+            ...overrides,
+        });
+
+        it.each([
+            ["a later queued job", [job("new", "queued", hoursAgo(1))], { jobId: "new", stalled: false }],
+            ["a later job running past a day", [job("new", "running", hoursAgo(30))], { jobId: "new", stalled: true }],
+            [
+                "the newest of several later jobs",
+                [job("mid", "queued", hoursAgo(10)), job("new", "queued", hoursAgo(1))],
+                { jobId: "new", stalled: false },
+            ],
+            ["only an earlier queued job", [job("old", "queued", hoursAgo(100))], null],
+            ["a later job that also failed", [job("new", "failed", hoursAgo(1))], null],
+            [
+                "a later job for another recording",
+                [job("new", "queued", hoursAgo(1), { dandiPath: "sub-b/x.nwb" })],
+                null,
+            ],
+            ["a later job for another pipeline", [job("new", "queued", hoursAgo(1), { pipelineName: "lfp" })], null],
+        ])("links a failed job to %s", (_label, others, expectedRerun) => {
+            const failed = job("old-failed", "failed", hoursAgo(48));
+            markPendingReruns([failed, ...others]);
+            expect(failed.pendingRerun).toEqual(expectedRerun);
+        });
+    });
+
+    it.each([
+        ["a pending rerun", { jobId: "job-new", stalled: false }, "pending"],
+        ["a stalled rerun", { jobId: "job-new", stalled: true }, "stalled"],
+    ])("tags a failed job with %s", (_label, pendingRerun, expectedValue) => {
+        const host = document.createElement("div");
+        host.innerHTML = renderRunTags({ status: "failed", failureStep: "other", pendingRerun });
+        const tag = host.querySelector(".run-tag-rerun");
+        expect(tag.querySelector(".run-tag-value").textContent).toBe(expectedValue);
+        expect(new URL(tag.href, "http://x/").searchParams.get("q")).toBe("job-new");
+    });
+
+    it("doesn't tag a successful job with a rerun", () => {
+        expect(renderRunTags({ status: "success", pendingRerun: { jobId: "job-new", stalled: false } })).toBe("");
     });
 
     it("derives run failure step priority from failed tasks", () => {
@@ -1408,6 +1623,61 @@ describe("fetchQueueState", () => {
             expect(deriveFlagStatus(parseQueueEntries([entry])[0])).toBe(pageStatus);
         }
     );
+
+    const TRACE_AWARE_JOBS_TSV_FIELD_NAMES = [
+        ...JOBS_TSV_FIELD_NAMES.slice(0, JOBS_TSV_FIELD_NAMES.indexOf("status") + 1),
+        "failure_step",
+        ...JOBS_TSV_FIELD_NAMES.slice(JOBS_TSV_FIELD_NAMES.indexOf("status") + 1),
+    ];
+
+    it.each([
+        ["successful", "", "success", null],
+        ["failed", "quality_control (quality-control)", "failed", "other"],
+        ["failed", "preprocessing (pre-processing),quality_control", "failed", "pre-processing"],
+        ["failed", "", "failed", null],
+        ["pending", "", "queued", null],
+        ["stalled", "", "running", null],
+        ["unknown", "", null, null],
+    ])(
+        "passes a trace-aware table's %s status (failure step %j) through as %s",
+        async (status, failureStep, stateStatus, stateFailureStep) => {
+            installQueueTablesFetch({
+                dandisetId: "001697",
+                jobsTsv: makeTsv(TRACE_AWARE_JOBS_TSV_FIELD_NAMES, [
+                    { ...SAMPLE_JOB, status, failure_step: failureStep },
+                ]),
+                pathsTsv: makePathsTsv(SAMPLE_PATHS),
+            });
+
+            const [run] = parseQueueEntries(await fetchQueueState());
+
+            expect([run.stateStatus, run.stateFailureStep]).toEqual([stateStatus, stateFailureStep]);
+        }
+    );
+
+    it("settles a trace-aware table's status at first render", async () => {
+        installQueueTablesFetch({
+            dandisetId: "001697",
+            jobsTsv: makeTsv(TRACE_AWARE_JOBS_TSV_FIELD_NAMES, [{ ...SAMPLE_JOB, status: "successful" }]),
+            pathsTsv: makePathsTsv(SAMPLE_PATHS),
+        });
+
+        const initial = buildInitialRun(parseQueueEntries(await fetchQueueState())[0]);
+
+        expect([initial.status, initial.statusProvisional]).toEqual(["success", false]);
+    });
+
+    it("leaves an older table's successful status for the trace to settle", async () => {
+        installQueueTablesFetch({
+            dandisetId: "001697",
+            jobsTsv: makeJobsTsv([SAMPLE_JOB]),
+            pathsTsv: makePathsTsv(SAMPLE_PATHS),
+        });
+
+        const initial = buildInitialRun(parseQueueEntries(await fetchQueueState())[0]);
+
+        expect([initial.status, initial.statusProvisional]).toEqual(["success", true]);
+    });
 
     it("takes the capsule's own dataset_description.json over nested ones", async () => {
         installQueueTablesFetch({
@@ -5216,7 +5486,7 @@ describe("live squeue monitor", () => {
         );
     });
 
-    // simple-s3-backup's partitions.json and its dashboard job's blob_heads.json.
+    // The S3 backup's partitions.json and its dashboard job's blob_heads.json.
     const T = 1024 ** 4;
     const BLOB_SPEC = {
         mirror_root: "/orcd/data/dandi",
@@ -5788,6 +6058,47 @@ describe("common issues extraction", () => {
     });
 });
 
+describe("common issue summary card", () => {
+    const { groupIssues, issueRecordFromLog, issuesPageHref, renderIssueGroup } = require("./app");
+    const run = (source, message) => ({
+        source,
+        pipelineVersion: "1.4.0",
+        dandisetId: "000001",
+        createdAt: "2026-10-01T00:00:00Z",
+        issue: { ...issueRecordFromLog(null), process: "preprocessing", message, signature: message },
+    });
+    const [group] = groupIssues([run("main", "ValueError: boom"), run("archive", "ValueError: boom")]);
+    const render = (rank, options) => {
+        const tpl = document.createElement("template");
+        tpl.innerHTML = renderIssueGroup(group, rank, 4, 2, parseFilter(""), options);
+        return tpl.content.firstElementChild;
+    };
+
+    it.each([
+        ["the Common Issues page", 1, {}, "#1", "2", "jobs · 50%", true, null],
+        ["a settled card", 1, { embedded: true }, "#1", "2", "jobs · 50%", false, "issue"],
+        ["a provisional card", null, { embedded: true, provisional: true }, null, "≥2", "jobs so far", false, "issue"],
+    ])("renders for %s", (_label, rank, options, rankText, countText, countLabel, hasSource, section) => {
+        const li = render(rank, options);
+        expect(li.querySelector(".issue-rank")?.textContent ?? null).toBe(rankText);
+        expect(li.querySelector(".issue-count-value").textContent).toBe(countText);
+        expect(li.querySelector(".issue-count-label").textContent).toBe(countLabel);
+        const chipLabels = [...li.querySelectorAll(".issue-chip-label")].map((el) => el.textContent);
+        expect(chipLabels.includes("Source")).toBe(hasSource);
+        expect(li.querySelector("details").dataset.section ?? null).toBe(section);
+    });
+
+    it("links to the Common Issues page at one signature", () => {
+        const href = issuesPageHref("ValueError: x (<n> found) & more", "archive");
+        const params = new URLSearchParams(href);
+        expect(Object.fromEntries(params)).toEqual({
+            view: "issues",
+            source: "archive",
+            issue: "ValueError: x (<n> found) & more",
+        });
+    });
+});
+
 describe("Status page", () => {
     it("lays the Status page out as queue, queue history and disk sections with their containers", () => {
         const root = document.createElement("div");
@@ -6186,5 +6497,226 @@ describe("queue history", () => {
         expect(root.querySelector('[data-history-range="7"]').getAttribute("aria-pressed")).toBe("true");
         root.innerHTML = renderQueueHistory({ days: 7, error: "boom" });
         expect(root.querySelector(".squeue-status").textContent).toBe("unavailable");
+    });
+});
+
+// squeue's fixed-width table: JOBID and ST right-aligned, the rest left-aligned.
+const claimSqueueLine = (jobId, name, state) => `${jobId.padStart(20)} ${name.padEnd(32)} ${state.padStart(2)}`;
+const CLAIM_SQUEUE_HEADER = claimSqueueLine("JOBID", "NAME", "ST");
+const claimSqueueRow = (jobId, state) => claimSqueueLine(jobId, "dandicompute-dispatch-lfp", state);
+const squeueSnapshot = (rows, { takenAt = Date.now(), exitStatus = "0" } = {}) => ({
+    takenAt,
+    exitStatus,
+    stdout: [CLAIM_SQUEUE_HEADER, ...rows.map(([jobId, state]) => claimSqueueRow(jobId, state))].join("\n"),
+});
+
+describe("squeueArrayTaskStates", () => {
+    it.each([
+        ["a listed task", [["31036014_2", "R"]], { "31036014_2": "R" }],
+        [
+            "folded pending tasks",
+            [["30967997_[3-5,9%4]", "PD"]],
+            { "30967997_3": "PD", "30967997_4": "PD", "30967997_5": "PD", "30967997_9": "PD" },
+        ],
+        ["a stepped range", [["7_[1-5:2]", "PD"]], { "7_1": "PD", "7_3": "PD", "7_5": "PD" }],
+        ["a job that is not an array task", [["31026200", "PD"]], {}],
+    ])("reads %s", (_label, rows, expected) => {
+        const tasks = squeueArrayTaskStates(squeueSnapshot(rows).stdout);
+        expect(Object.fromEntries(tasks)).toEqual(expected);
+    });
+
+    it("gives null for output that is not squeue's table", () => {
+        expect(squeueArrayTaskStates("slurm_load_jobs error: Socket timed out")).toBe(null);
+    });
+});
+
+describe("liveQueueFromSnapshot", () => {
+    it.each([
+        ["no snapshot", null],
+        ["a failed squeue", squeueSnapshot([["1_1", "R"]], { exitStatus: "1" })],
+        ["unreadable output", { takenAt: Date.now(), exitStatus: "0", stdout: "garbled" }],
+        ["no snapshot time", { ...squeueSnapshot([["1_1", "R"]]), takenAt: null }],
+    ])("gives null for %s, so nothing is called lost", (_label, snapshot) => {
+        expect(liveQueueFromSnapshot(snapshot)).toBe(null);
+    });
+
+    it("keeps an empty queue, in which every claimed task is gone", () => {
+        const liveQueue = liveQueueFromSnapshot(squeueSnapshot([]));
+        expect(liveQueue.tasks.size).toBe(0);
+    });
+});
+
+describe("live queue job status", () => {
+    const HOUR = 60 * 60 * 1000;
+    const iso = (msAgo) => new Date(Date.now() - msAgo).toISOString();
+    const claimedRun = (overrides = {}) => ({
+        status: "running",
+        hasBeenSubmitted: true,
+        hasLogs: false,
+        hasOutput: false,
+        claim: "31036014_2",
+        createdAt: iso(2 * HOUR),
+        submittedAt: iso(HOUR),
+        ...overrides,
+    });
+
+    afterEach(() => setLiveQueue(null));
+
+    it.each([
+        ["its task running", [["31036014_2", "R"]], {}, "R", "▶ Running"],
+        ["its task pending again after a requeue", [["31036014_2", "PD"]], {}, "PD", "▶ Running"],
+        ["its task gone", [["31036014_1", "R"]], {}, "absent", "⊘ Lost"],
+        ["its task gone, though created days ago", [], { createdAt: iso(72 * HOUR) }, "absent", "⊘ Lost"],
+        [
+            "its task running, though created days ago",
+            [["31036014_2", "R"]],
+            { createdAt: iso(72 * HOUR) },
+            "R",
+            "▶ Running",
+        ],
+        ["no claim ID", [], { claim: null }, null, "▶ Running"],
+        ["a claim newer than the snapshot", [], { submittedAt: iso(-HOUR) }, null, "▶ Running"],
+        ["logs uploaded", [], { status: "failed", hasLogs: true }, null, "✗ Failed"],
+    ])("reads a claimed capsule with %s", (_label, rows, overrides, expectedState, expectedLabel) => {
+        setLiveQueue(liveQueueFromSnapshot(squeueSnapshot(rows)));
+        const run = claimedRun(overrides);
+
+        expect(liveTaskState(run)).toBe(expectedState);
+        expect(runStatusBadge(run).label).toBe(expectedLabel);
+    });
+
+    it("does not call a capsule lost against a stale snapshot, falling back on Stalled after a day", () => {
+        setLiveQueue(liveQueueFromSnapshot(squeueSnapshot([], { takenAt: Date.now() - HOUR })));
+        const run = claimedRun({ createdAt: iso(30 * HOUR), submittedAt: iso(2 * HOUR) });
+
+        expect(isLost(run)).toBe(false);
+        expect(runStatusBadge(run).label).toBe("⚠ Stalled");
+    });
+
+    it("does not call a capsule lost without a snapshot", () => {
+        expect(isLost(claimedRun())).toBe(false);
+    });
+
+    it("names the claimed task in the badge's tooltip", () => {
+        setLiveQueue(liveQueueFromSnapshot(squeueSnapshot([])));
+
+        expect(runStatusBadge(claimedRun()).title).toBe(
+            "Claimed by array task 31036014_2, which is no longer in the queue, and no logs were uploaded"
+        );
+    });
+
+    it("filters lost runs apart from running ones", () => {
+        setLiveQueue(liveQueueFromSnapshot(squeueSnapshot([["31036014_2", "R"]])));
+        const running = claimedRun();
+        const lost = claimedRun({ claim: "31036014_5" });
+
+        expect(applyFilter([running, lost], { status: "lost" })).toEqual([lost]);
+        expect(applyFilter([running, lost], { status: "running" })).toEqual([running]);
+    });
+
+    it("does not offer a lost job as the pending rerun of a failed one", () => {
+        setLiveQueue(liveQueueFromSnapshot(squeueSnapshot([])));
+        const job = (jobId, overrides) => ({
+            jobId,
+            dandisetId: "000001",
+            dandiPath: "a.nwb",
+            pipelineName: "lfp",
+            ...overrides,
+        });
+        const failed = job("job-old", { status: "failed", createdAt: iso(48 * HOUR) });
+        const lost = job("job-new", claimedRun());
+
+        markPendingReruns([failed, lost]);
+
+        expect(failed.pendingRerun).toBe(null);
+    });
+});
+
+describe("fetchQueueState claims", () => {
+    let originalFetch;
+    const STALLED_JOB = { ...SAMPLE_JOB, status: "stalled", job_completion_time: "" };
+    const STALLED_PATHS = [SAMPLE_PATHS[0]];
+    const markerPath = (time) => `${CAPSULE_DIRECTORY}/code/submitted_date-2026+11+30_time-${time}`;
+
+    beforeEach(() => {
+        sessionStorage.clear();
+        originalFetch = global.fetch;
+    });
+
+    afterEach(() => {
+        global.fetch = originalFetch;
+        sessionStorage.clear();
+    });
+
+    // A queue whose manifest also lists the given claim markers, each served
+    // from a blob of its own holding the given text (null: the blob 404s).
+    function installQueueWithMarkers({ jobsTsv, markers }) {
+        const jobsBlobUrl = tableBlobUrl();
+        const pathsBlobUrl = tableBlobUrl();
+        const markerBlobs = markers.map(([path, text]) => [path, tableBlobUrl(), text]);
+        const manifest = JSON.stringify([
+            ...JSON.parse(assetsJsonldManifest({ jobsBlobUrl, pathsBlobUrl })),
+            ...markerBlobs.map(([path, blobUrl]) => ({ path, contentUrl: [blobUrl] })),
+        ]);
+        const { mock } = installQueueTablesFetch({
+            dandisetId: "001697",
+            jobsTsv,
+            pathsTsv: makePathsTsv(STALLED_PATHS),
+            jobsBlobUrl,
+            pathsBlobUrl,
+            manifestBody: manifest,
+        });
+        const tablesFetch = mock.getMockImplementation();
+        mock.mockImplementation(async (url) => {
+            const marker = markerBlobs.find(([, blobUrl]) => blobUrl === String(url));
+            if (marker) return marker[2] === null ? new Response(null, { status: 404 }) : new Response(marker[2]);
+            return tablesFetch(url);
+        });
+        return { mock, markerBlobUrls: markerBlobs.map(([, blobUrl]) => blobUrl) };
+    }
+
+    it("takes the claim from the jobs table's claim column, reading no marker", async () => {
+        const jobsTsv = makeTsv([...JOBS_TSV_FIELD_NAMES, "claim"], [{ ...STALLED_JOB, claim: "31036014_2" }]);
+        const { mock, markerBlobUrls } = installQueueWithMarkers({
+            jobsTsv,
+            markers: [[markerPath("00+18+49"), "31036014_9\n"]],
+        });
+
+        const [entry] = await fetchQueueState();
+
+        expect(entry.claim).toBe("31036014_2");
+        expect(mock.mock.calls.map(([url]) => String(url))).not.toContain(markerBlobUrls[0]);
+    });
+
+    it.each([
+        [
+            "the newest marker's claim",
+            [
+                [markerPath("00+18+49"), "30967995_9\n"],
+                [markerPath("00+23+11"), "31036014_2\n"],
+            ],
+            "31036014_2",
+        ],
+        ["no claim from a marker holding something else", [[markerPath("00+18+49"), "claimed\n"]], null],
+        ["no claim from a marker that cannot be read", [[markerPath("00+18+49"), null]], null],
+        ["no claim without a marker", [], null],
+    ])("falls back on the markers without a claim column, giving %s", async (_label, markers, expected) => {
+        installQueueWithMarkers({ jobsTsv: makeJobsTsv([STALLED_JOB]), markers });
+
+        const [entry] = await fetchQueueState();
+
+        expect(entry.claim).toBe(expected);
+    });
+
+    it("reads no marker of a capsule that already uploaded logs", async () => {
+        const failedJob = { ...STALLED_JOB, status: "failed" };
+        const { mock, markerBlobUrls } = installQueueWithMarkers({
+            jobsTsv: makeJobsTsv([failedJob]),
+            markers: [[markerPath("00+18+49"), "31036014_2\n"]],
+        });
+
+        await fetchQueueState();
+
+        expect(mock.mock.calls.map(([url]) => String(url))).not.toContain(markerBlobUrls[0]);
     });
 });

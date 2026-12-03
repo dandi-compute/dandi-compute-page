@@ -4,6 +4,10 @@
 
 ### 🚀 Enhancement
 
+- Marked the dashboard summary as provisional, with a count of runs still confirming, while successful runs await their trace. ([#235](https://github.com/dandi-compute/dandi-compute-page/pull/235))
+- Showed a failed job's common issue in its card's Logs section when other failed jobs ended with the same error, using the Common Issues page's summary card and linking to that page opened at the group with a new `issue` parameter. ([#233](https://github.com/dandi-compute/dandi-compute-page/pull/233))
+- Added an out-of-memory failure category for jobs whose last attempt at a step ran out of memory, and a tag counting the steps a successful job retried for memory. ([#232](https://github.com/dandi-compute/dandi-compute-page/pull/232))
+- Added a "rerun" tag to failed jobs that links to a later job for the same recording that is still queued or running. ([#232](https://github.com/dandi-compute/dandi-compute-page/pull/232))
 - Added a Queue History section to the Status page that charts pending jobs per reason, memory held against each QOS's per-user cap, the fair-share factor and the median pending priority over 24 hours, 7 days or 30 days, from the runner's hourly history. ([#231](https://github.com/dandi-compute/dandi-compute-page/pull/231))
 - Added a scheduling panel under the Status page's SLURM queue that counts pending jobs per reason, meters running jobs against each QOS's per-user caps, and shows each pending job's priority breakdown, the fair-share factor and the partition and QOS limits. ([#230](https://github.com/dandi-compute/dandi-compute-page/pull/230))
 - Added a tag naming each job's pipeline to its card, which filters the dashboard to that pipeline when clicked. ([#223](https://github.com/dandi-compute/dandi-compute-page/pull/223))
@@ -20,4 +24,9 @@
 ### 🐛 Bug Fix
 
 - Grouped visualization plots by their full folder, so each probe's quality control plots stay apart and each QC card shows its own probe's plot. ([#229](https://github.com/dandi-compute/dandi-compute-page/pull/229))
+- Read the Blob heads section's sizes from the backup dashboard on the global logs' `backup-status` branch, where the runner now publishes it, instead of dandi/backup-status. ([#237](https://github.com/dandi-compute/dandi-compute-page/pull/237))
+- Read the Blob heads section's partition spec from dandi-compute-core, where the S3 backup moved, instead of the archived simple-s3-backup. ([#236](https://github.com/dandi-compute/dandi-compute-page/pull/236))
+- Fixed job cards reading "Running" when their claimed array task had left the SLURM queue without uploading logs. They now read "Lost", which the summary counts and `status:lost` filters, and only a job whose task the live squeue snapshot still lists reads "Running". ([#234](https://github.com/dandi-compute/dandi-compute-page/pull/234))
+- Fixed the dashboard summary changing after load by taking each job's status and failure step from a trace-aware `jobs.tsv` at first render. ([#235](https://github.com/dandi-compute/dandi-compute-page/pull/235))
+- Fixed resumed job capsules showing as stalled and memory-retried steps counting as failures, by settling each pipeline step on its last attempt. ([#232](https://github.com/dandi-compute/dandi-compute-page/pull/232))
 - Fixed the home directory's quota report showing as raw text instead of being read, because of its "Last updated" line. ([#224](https://github.com/dandi-compute/dandi-compute-page/pull/224))

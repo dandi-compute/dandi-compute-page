@@ -21,6 +21,8 @@
     --color-running-bg: rgba(155, 127, 222, 0.1);
     --color-stalled: #e07b3a;
     --color-stalled-bg: rgba(224, 123, 58, 0.1);
+    --color-lost: #c75b8f;
+    --color-lost-bg: rgba(199, 91, 143, 0.1);
     --font-main: "Source Sans 3", -apple-system, sans-serif;
     --radius: 6px;
 }
@@ -42,6 +44,7 @@
     --color-queued-bg: rgba(83, 168, 182, 0.08);
     --color-running-bg: rgba(155, 127, 222, 0.08);
     --color-stalled-bg: rgba(224, 123, 58, 0.08);
+    --color-lost-bg: rgba(199, 91, 143, 0.08);
 }
 
 *,
@@ -1282,6 +1285,15 @@ a.qp-asset-link:hover {
     margin-top: 4px;
 }
 
+/* Counts a trace could still change, until every successful run is confirmed. */
+.summary-provisional .stat-value,
+.status-provisional {
+    opacity: 0.55;
+}
+.stat-confirming .stat-value {
+    color: var(--color-text-secondary);
+}
+
 .stat-success .stat-value {
     color: var(--color-success);
 }
@@ -1297,6 +1309,10 @@ a.qp-asset-link:hover {
 
 .stat-stalled .stat-value {
     color: var(--color-stalled);
+}
+
+.stat-lost .stat-value {
+    color: var(--color-lost);
 }
 
 /* ─── Run card ──────────────────────────────────────────────── */
@@ -1319,6 +1335,10 @@ a.qp-asset-link:hover {
 
 .run-card.status-stalled {
     border-left-color: var(--color-stalled);
+}
+
+.run-card.status-lost {
+    border-left-color: var(--color-lost);
 }
 
 .run-header {
@@ -1361,6 +1381,11 @@ a.qp-asset-link:hover {
 .status-badge.status-stalled {
     background: var(--color-stalled-bg);
     color: var(--color-stalled);
+}
+
+.status-badge.status-lost {
+    background: var(--color-lost-bg);
+    color: var(--color-lost);
 }
 
 .status-badge.status-unknown {
@@ -1557,6 +1582,20 @@ details[open] > .run-section-title::before {
 .task-other {
     background: var(--color-accent-subtle);
     color: var(--color-text-secondary);
+}
+/* A failed attempt that a later attempt at the step superseded. */
+.task-retried {
+    background: var(--color-accent-subtle);
+    color: var(--color-text-secondary);
+    text-decoration: line-through;
+}
+.trace-row-retried td {
+    color: var(--color-text-secondary);
+}
+.task-note {
+    font-size: 0.78em;
+    color: var(--color-text-secondary);
+    white-space: nowrap;
 }
 
 /* ─── Log links ─────────────────────────────────────────────── */
@@ -2290,6 +2329,10 @@ details[open] > .params-summary::before {
     background: var(--color-stalled-bg);
     color: var(--color-stalled);
 }
+.gbadge-lost {
+    background: var(--color-lost-bg);
+    color: var(--color-lost);
+}
 .gbadge-queued {
     background: var(--color-queued-bg);
     color: var(--color-queued);
@@ -2346,6 +2389,10 @@ details[open] > .params-summary::before {
 }
 .run-entry.status-stalled {
     border-left-color: var(--color-stalled);
+}
+
+.run-entry.status-lost {
+    border-left-color: var(--color-lost);
 }
 
 .run-entry-header {
@@ -2944,6 +2991,25 @@ a.prov-hash-link:hover {
     --tag-on-color: #1a1a2e;
 }
 
+.run-tag-memory {
+    --tag-color: #d9822b;
+    --tag-on-color: #1a1a2e;
+}
+
+.run-tag-rerun {
+    --tag-color: #8e6fd8;
+    --tag-on-color: #ffffff;
+}
+
+/* A tag that only informs, with no search term behind it. */
+.run-tag-static {
+    cursor: default;
+}
+
+.run-tag-static:hover .run-tag-value {
+    background: color-mix(in srgb, var(--tag-color) 18%, var(--color-surface));
+}
+
 /* ─── Tests-page banner ─────────────────────────────────────── */
 .tests-page-banner {
     display: flex;
@@ -3422,7 +3488,9 @@ a.prov-hash-link:hover {
     align-items: center;
     flex-wrap: wrap;
     gap: 6px;
-    flex: 1;
+    /* The basis makes the context wrap below the tags rather than shrink to a
+       sliver when a card carries several of them. */
+    flex: 1 1 18rem;
     min-width: 0;
     font-size: 0.88em;
 }
@@ -4240,6 +4308,72 @@ a.prov-hash-link:hover {
 }
 .stat-scanning .issue-progress-fill {
     background-image: linear-gradient(90deg, var(--color-accent), var(--color-accent-hover), var(--color-accent));
+}
+.issue-group-focused {
+    border-color: var(--color-accent);
+    box-shadow: 0 0 0 2px var(--color-accent-subtle);
+}
+.issue-count-provisional .issue-count-value {
+    opacity: 0.7;
+}
+
+/* A failed job's common issue, inside its card's Logs section. */
+.run-issue-slot {
+    padding: 0 20px 16px;
+}
+.run-issue-slot:empty {
+    display: none;
+}
+.run-issue {
+    border-left: 3px solid var(--color-failed);
+    background: var(--color-failed-bg);
+    border-radius: var(--radius);
+    padding: 10px 12px 12px;
+}
+.run-issue-unique {
+    border-left-color: var(--color-border);
+    background: var(--color-bg);
+}
+.run-issue-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 12px;
+    margin-bottom: 8px;
+    font-size: 0.82em;
+}
+.run-issue-title {
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--color-failed);
+}
+.run-issue-progress,
+.run-issue-status {
+    color: var(--color-text-secondary);
+}
+.run-issue-status {
+    margin: 0 0 6px;
+    font-size: 0.85em;
+}
+.run-issue-link {
+    margin-left: auto;
+    color: var(--color-accent);
+    text-decoration: none;
+    font-weight: 600;
+}
+.run-issue-link:hover {
+    text-decoration: underline;
+}
+.run-issue-list .issue-summary {
+    gap: 10px;
+    padding: 10px 12px;
+}
+.run-issue-list .issue-count {
+    min-width: 56px;
+}
+.run-issue-list .issue-body {
+    padding: 10px 12px 12px;
 }
 @media (max-width: 720px) {
     .issue-summary {
