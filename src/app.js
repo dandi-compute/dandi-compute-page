@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.11.1";
+const APP_VERSION = "1.11.2";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -4145,8 +4145,9 @@ const PARTITIONS_SPEC_URL =
     "https://raw.githubusercontent.com/dandi-compute/dandi-compute-core/main/src/dandi_compute_code/backup/partitions.json";
 const PARTITIONS_SPEC_SOURCE_URL =
     "https://github.com/dandi-compute/dandi-compute-core/blob/main/src/dandi_compute_code/backup/partitions.json";
-const BLOB_HEADS_URL = "https://raw.githubusercontent.com/dandi/backup-status/main/data/blob_heads.json";
-const BLOB_HEADS_SOURCE_URL = "https://github.com/dandi/backup-status/blob/main/data/blob_heads.json";
+const BLOB_HEADS_URL = `${GLOBAL_LOGS_RAW_BASE}/backup-status/data/blob_heads.json`;
+const BLOB_HEADS_SOURCE_URL =
+    "https://github.com/dandi-compute/dandi-compute-global-logs/blob/backup-status/data/blob_heads.json";
 const BLOB_HEADS_TITLE = "Blob heads";
 const HEX_DIGITS = "0123456789abcdef";
 const isBlobHead = (value) => typeof value === "string" && value.length === 1 && HEX_DIGITS.includes(value);
