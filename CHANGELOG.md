@@ -23,6 +23,7 @@
 
 ### 🐛 Bug Fix
 
+- Grouped visualization plots by their full folder, so each probe's quality control plots stay apart and each QC card shows its own probe's plot. QC plots now also stay in the Visualizations gallery, which no longer empties and vanishes once a run's QC loads. ([#229](https://github.com/dandi-compute/dandi-compute-page/pull/229))
 - Read the Blob heads section's sizes from the backup dashboard on the global logs' `backup-status` branch, where the runner now publishes it, instead of dandi/backup-status. ([#237](https://github.com/dandi-compute/dandi-compute-page/pull/237))
 - Read the Blob heads section's partition spec from dandi-compute-core, where the S3 backup moved, instead of the archived simple-s3-backup. ([#236](https://github.com/dandi-compute/dandi-compute-page/pull/236))
 - Fixed job cards reading "Running" when their claimed array task had left the SLURM queue without uploading logs. They now read "Lost", which the summary counts and `status:lost` filters, and only a job whose task the live squeue snapshot still lists reads "Running". ([#234](https://github.com/dandi-compute/dandi-compute-page/pull/234))
