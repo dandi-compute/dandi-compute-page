@@ -24,6 +24,7 @@
 
 ### 🐛 Bug Fix
 
+- Matched the squeue monitor's always-on submitter job by its new `dc-Compute-Submitter` name so the dashboard keeps hiding it and keeps the pending-runner highlight after DANDI Compute's SLURM jobs are renamed to a `dc-` prefix. The former `DANDI-Compute-Submitter` name is still matched so the monitor stays correct while old-named jobs drain. ([#239](https://github.com/dandi-compute/dandi-compute-page/pull/239))
 - Grouped visualization plots by their full folder, so each probe's quality control plots stay apart and each QC card shows its own probe's plot. QC plots now also stay in the Visualizations gallery, which no longer empties and vanishes once a run's QC loads. ([#229](https://github.com/dandi-compute/dandi-compute-page/pull/229))
 - Read the Blob heads section's sizes from the backup dashboard on the global logs' `backup-status` branch, where the runner now publishes it, instead of dandi/backup-status. ([#237](https://github.com/dandi-compute/dandi-compute-page/pull/237))
 - Read the Blob heads section's partition spec from dandi-compute-core, where the S3 backup moved, instead of the archived simple-s3-backup. ([#236](https://github.com/dandi-compute/dandi-compute-page/pull/236))
