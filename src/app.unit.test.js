@@ -47,6 +47,8 @@ const {
     BLOB_HEADS_URL,
     renderStatusPage,
     renderSchedulingPanel,
+    explainFairShare,
+    queueStanding,
     historyDays,
     historyLineTime,
     parseHistoryLines,
@@ -4854,7 +4856,13 @@ describe("live squeue monitor", () => {
             sourceUrl:
                 "https://github.com/dandi-compute/dandi-compute-global-logs/blob/monitor/2026-11-05/monitor/14/20261105T144502-squeue/stdout",
             // A snapshot without the tables launcher/monitor.sh records beside it.
-            files: { "priority.txt": null, "fairshare.txt": null, "limits.txt": null },
+            files: {
+                "priority.txt": null,
+                "fairshare.txt": null,
+                "limits.txt": null,
+                "priority_all.txt": null,
+                "fairshare_all.txt": null,
+            },
         });
         const urls = global.fetch.mock.calls.map(([url]) => url);
         expect(urls[0]).toBe(`${RAW}/monitor/2026-11-05/monitor/LATEST`);
@@ -6311,6 +6319,126 @@ describe("scheduling panel", () => {
         expect(root.querySelector(".sched-facts")).toBeNull();
         expect(root.querySelector(".sched-limits")).toBeNull();
         expect(renderSchedulingPanel({ stdout: "" })).toBe("");
+    });
+});
+
+describe("fair-share explanation", () => {
+    const line = (id, partition, name, state) =>
+        [id.padStart(30), partition.padEnd(15), name.padEnd(40), state.padStart(2)].join(" ");
+    const STDOUT = [
+        line("JOBID", "PARTITION", "NAME", "ST"),
+        line("201", "mit_preemptable", "DANDI-Compute-Submitter", "PD"),
+        line("202_[1-5%2]", "mit_normal", "nf-preprocessing", "PD"),
+    ].join("\n");
+    const FAIRSHARE = [
+        "Account|User|RawShares|NormShares|RawUsage|NormUsage|EffectvUsage|FairShare|LevelFS",
+        "mit_general|dandiuser|1|0.000092|5000|0.0004|0.000446|0.027|0.2",
+    ].join("\n");
+    const PRIORITY = [
+        "JOBID|PARTITION|PRIORITY|AGE|FAIRSHARE|JOBSIZE|PARTITION_FACTOR|QOS|NICE",
+        "201|mit_preemptable|34100|60|4040|0|30000|0|0",
+        "202|mit_normal|364100|60|4040|0|360000|0|0",
+    ].join("\n");
+    const FAIRSHARE_ALL = [
+        "Account|User|NormShares|RawUsage|EffectvUsage|FairShare",
+        "mit_general|dandiuser|0.000092|5000|0.000446|0.027",
+        "mit_general|u0000000001|0.000092|10|0.00001|0.9",
+        "mit_general|u0000000002|0.000092|90000|0.01|0.001",
+        "mit_general|u0000000003|0.000092|200|0.0001|0.5",
+        "mit_general|u0000000004|0.000092|80000|0.009|0.002",
+    ].join("\n");
+    const PRIORITY_ALL = [
+        "JOBID|USER|PARTITION|PRIORITY|AGE|FAIRSHARE|JOBSIZE|PARTITION_FACTOR|QOS",
+        "201|dandiuser|mit_preemptable|34100|60|4040|0|30000|0",
+        "301|u0000000001|mit_preemptable|150000|60|120000|0|30000|0",
+        "302|u0000000003|mit_preemptable|90000|60|60000|0|30000|0",
+        "303|u0000000002|mit_preemptable|30200|60|150|0|30000|0",
+        "202|dandiuser|mit_normal|364100|60|4040|0|360000|0",
+        "304|u0000000003|mit_normal|420000|60|60000|0|360000|0",
+    ].join("\n");
+    const jobs = squeueJobs(STDOUT);
+
+    it("explains this user's fair-share in plain language from sshare and sprio", () => {
+        const sentences = explainFairShare({ "fairshare.txt": FAIRSHARE, "priority.txt": PRIORITY }, jobs);
+        expect(sentences).toEqual([
+            "Our fair-share factor is ~0.027 on a 0–1 scale (1 = little recent usage).",
+            "We're one of many users in mit_general (normalized share 0.000092) and used about 4.8× that share (effective usage 0.000446).",
+            "In sprio, fair-share adds ~4,040 points against a maximum of roughly 150,000 (derived: points ÷ factor).",
+            "The partition factor (360,000 on mit_normal; 30,000 on mit_preemptable) is the same for everyone in a partition, so fair-share is what separates us from other users, and ours is close to the minimum.",
+        ]);
+    });
+
+    it.each([
+        [0.95, "ours is close to the maximum"],
+        [0.5, "ours is 0.5 of the way to the maximum"],
+    ])("places a factor of %j against the range", (factor, phrase) => {
+        const fairShare = FAIRSHARE.replace("0.027|0.2", `${factor}|0.2`);
+        const sentences = explainFairShare({ "fairshare.txt": fairShare, "priority.txt": PRIORITY }, jobs);
+        expect(sentences.at(-1)).toContain(phrase);
+    });
+
+    it("gives usage under the share as a percentage", () => {
+        const fairShare = FAIRSHARE.replace("0.000446", "0.000046");
+        const sentences = explainFairShare({ "fairshare.txt": fairShare }, jobs);
+        expect(sentences).toHaveLength(2);
+        expect(sentences[1]).toContain("used about 50% of that share");
+    });
+
+    it("adds where this user stands among the others when the tables of every user hold them", () => {
+        const files = {
+            "fairshare.txt": FAIRSHARE,
+            "priority.txt": PRIORITY,
+            "fairshare_all.txt": FAIRSHARE_ALL,
+            "priority_all.txt": PRIORITY_ALL,
+        };
+        expect(queueStanding(files, jobs, "dandiuser")).toEqual({
+            fairShare: { users: 4, percentile: 50 },
+            runner: { partition: "mit_preemptable", rank: 3, of: 4 },
+            best: [
+                { partition: "mit_normal", rank: 2, of: 2 },
+                { partition: "mit_preemptable", rank: 3, of: 4 },
+            ],
+        });
+        expect(explainFairShare(files, jobs).slice(4)).toEqual([
+            "Among 4 other users of mit_general with recent usage, ours is higher than 50% of theirs.",
+            "The runner's own job is pending at rank 3 of 4 in mit_preemptable.",
+            "Our highest-priority pending job in mit_normal ranks 2 of 2.",
+            "Our highest-priority pending job in mit_preemptable ranks 3 of 4.",
+        ]);
+    });
+
+    it("adds nothing about other users when the tables hold this user's rows only", () => {
+        const own = (text) =>
+            text
+                .split("\n")
+                .filter((row, index) => index === 0 || !row.includes("|u000"))
+                .join("\n");
+        const files = {
+            "fairshare.txt": FAIRSHARE,
+            "priority.txt": PRIORITY,
+            "fairshare_all.txt": own(FAIRSHARE_ALL),
+            "priority_all.txt": own(PRIORITY_ALL),
+        };
+        expect(queueStanding(files, jobs, "dandiuser")).toEqual({ fairShare: null, runner: null, best: [] });
+        expect(explainFairShare(files, jobs)).toHaveLength(4);
+    });
+
+    it("explains nothing without this user's fair-share factor", () => {
+        expect(explainFairShare({}, jobs)).toEqual([]);
+        expect(explainFairShare({ "fairshare.txt": "Account|User|FairShare\nmit_general|dandiuser|\n" }, jobs)).toEqual(
+            []
+        );
+    });
+
+    it("shows the explanation in the scheduling panel beside the sprio table", () => {
+        const root = document.createElement("div");
+        root.innerHTML = renderSchedulingPanel({
+            stdout: STDOUT,
+            files: { "fairshare.txt": FAIRSHARE, "priority.txt": PRIORITY },
+        });
+        const explanation = root.querySelector(".sched-facts + .sched-explain");
+        expect(explanation.textContent).toContain("Our fair-share factor is ~0.027");
+        expect(explanation.nextElementSibling.matches(".sched-table")).toBe(true);
     });
 });
 
