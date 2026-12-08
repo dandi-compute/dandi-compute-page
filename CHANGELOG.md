@@ -4,6 +4,7 @@
 
 ### 🚀 Enhancement
 
+- Added a plain-language explanation of the fair-share factor beside the Status page's sprio table, computed from the live sshare and sprio numbers, with our percentile among other users and the runner job's queue rank when the snapshot records them. ([#238](https://github.com/dandi-compute/dandi-compute-page/pull/238))
 - Marked the dashboard summary as provisional, with a count of runs still confirming, while successful runs await their trace. ([#235](https://github.com/dandi-compute/dandi-compute-page/pull/235))
 - Showed a failed job's common issue in its card's Logs section when other failed jobs ended with the same error, using the Common Issues page's summary card and linking to that page opened at the group with a new `issue` parameter. ([#233](https://github.com/dandi-compute/dandi-compute-page/pull/233))
 - Added an out-of-memory failure category for jobs whose last attempt at a step ran out of memory, and a tag counting the steps a successful job retried for memory. ([#232](https://github.com/dandi-compute/dandi-compute-page/pull/232))
