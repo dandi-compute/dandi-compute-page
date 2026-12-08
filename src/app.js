@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.12.0";
+const APP_VERSION = "1.12.1";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -3172,7 +3172,9 @@ const DISK_CRITICAL_PERCENT = 90;
 // Always-on infrastructure jobs (the queue submitter, launcher/launch_submitter.sh
 // in dandi-compute-runner) that the dashboard leaves out of the snapshot so it
 // shows pipeline runs only. The Status page (?view=status) shows every job.
-const SQUEUE_INFRASTRUCTURE_JOB_NAMES = new Set(["DANDI-Compute-Submitter"]);
+// Both the new "dc-" name and the former "DANDI-" name are matched so the
+// monitor stays correct while jobs under the old name drain during the rename.
+const SQUEUE_INFRASTRUCTURE_JOB_NAMES = new Set(["dc-man", "DANDI-Compute-Submitter"]);
 // SLURM's compact job state codes, in the order the tally lists them.
 const SLURM_STATE_NAMES = {
     R: "running",

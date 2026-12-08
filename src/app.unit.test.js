@@ -4705,7 +4705,7 @@ describe("live squeue monitor", () => {
     );
     const SQUEUE_STDOUT = [
         SQUEUE_HEADER,
-        squeueLine("28006829", "mit_preemptable", "DANDI-Compute-Submitter", "R", "0:52", "1", "1", "1G", "node1409"),
+        squeueLine("28006829", "mit_preemptable", "dc-man", "R", "0:52", "1", "1", "1G", "node1409"),
         squeueLine("28006900", "mit_preemptable", "aind <ephys>", "R", "12:01", "1", "8", "64G", "node1410"),
         // A pending job array, whose ID names its task range and throttle.
         squeueLine(
@@ -5035,7 +5035,7 @@ describe("live squeue monitor", () => {
         ]);
         const rows = [...screen.querySelectorAll("tbody tr")].map((tr) => [...tr.cells]);
         expect(rows.map((cells) => cells.map((td) => td.textContent))).toEqual([
-            ["28006829", "mit_preemptable", "DANDI-Compute-Submitter", "R", "0:52", "1", "1", "1G", "node1409"],
+            ["28006829", "mit_preemptable", "dc-man", "R", "0:52", "1", "1", "1G", "node1409"],
             ["28006900", "mit_preemptable", "aind <ephys>", "R", "12:01", "1", "8", "64G", "node1410"],
             // The whole array ID, not clipped to squeue's old 10-character JOBID field.
             ["28006901_[5-1000%10]", "mit_preemptable", "aind-ephys", "PD", "0:00", "1", "8", "64G", "(Priority)"],
@@ -5171,12 +5171,14 @@ describe("live squeue monitor", () => {
     });
 
     it("hides the infrastructure jobs by the NAME column and leaves other output alone", () => {
+        expect(SQUEUE_INFRASTRUCTURE_JOB_NAMES.has("dc-man")).toBe(true);
+        // The former name is still matched so both drain cleanly during the rename.
         expect(SQUEUE_INFRASTRUCTURE_JOB_NAMES.has("DANDI-Compute-Submitter")).toBe(true);
         const hidden = hideSqueueJobs(SQUEUE_STDOUT, SQUEUE_INFRASTRUCTURE_JOB_NAMES);
         const lines = hidden.split("\n");
         expect(lines).toHaveLength(3);
         expect(lines[0]).toBe(SQUEUE_HEADER.trimEnd());
-        expect(hidden).not.toContain("DANDI-Compute-Submitter");
+        expect(hidden).not.toContain("dc-man");
         expect(hidden).toContain("aind <ephys>");
         expect(hidden).toContain("aind-ephys");
         // Only an exact name matches; a pipeline job is never a submitter.
@@ -5191,9 +5193,16 @@ describe("live squeue monitor", () => {
         // Hiding the only job leaves the header, which renders as an empty queue.
         const onlySubmitter = [
             SQUEUE_HEADER,
-            squeueLine("1", "p", "DANDI-Compute-Submitter", "R", "0:52", "1", "1", "1G", "node1409"),
+            squeueLine("1", "p", "dc-man", "R", "0:52", "1", "1", "1G", "node1409"),
         ].join("\n");
         expect(hideSqueueJobs(onlySubmitter, SQUEUE_INFRASTRUCTURE_JOB_NAMES)).toBe(SQUEUE_HEADER.trimEnd());
+        // During the rename the feed can carry both the old- and new-named submitter; both are hidden.
+        const bothNames = [
+            SQUEUE_HEADER,
+            squeueLine("1", "p", "dc-man", "R", "0:52", "1", "1", "1G", "node1409"),
+            squeueLine("2", "p", "DANDI-Compute-Submitter", "R", "1:00", "1", "1", "1G", "node1410"),
+        ].join("\n");
+        expect(hideSqueueJobs(bothNames, SQUEUE_INFRASTRUCTURE_JOB_NAMES)).toBe(SQUEUE_HEADER.trimEnd());
     });
     const squeueScreenTextOf = (text) =>
         text
@@ -5228,7 +5237,7 @@ describe("live squeue monitor", () => {
 
         const status = document.createElement("div");
         status.innerHTML = renderSqueueMonitor({ snapshot }, NOW.getTime());
-        expect(names(status)).toEqual(["DANDI-Compute-Submitter", "aind <ephys>", "aind-ephys"]);
+        expect(names(status)).toEqual(["dc-man", "aind <ephys>", "aind-ephys"]);
         expect([...status.querySelectorAll(".squeue-tally .squeue-st")].map((chip) => chip.textContent)).toEqual([
             "R 2",
             "PD 1",
@@ -5247,7 +5256,7 @@ describe("live squeue monitor", () => {
         expect(document.querySelector(".page-content").firstElementChild.tagName).toBe("H1");
         expect(monitor.querySelector(".squeue-status").textContent).toBe("live");
         expect(monitor.querySelectorAll("tbody tr")).toHaveLength(3);
-        expect(monitor.querySelector(".squeue-screen").textContent).toContain("DANDI-Compute-Submitter");
+        expect(monitor.querySelector(".squeue-screen").textContent).toContain("dc-man");
     });
 
     it("hides the submitter on the dashboard across refreshes", async () => {
@@ -5260,11 +5269,11 @@ describe("live squeue monitor", () => {
         const monitor = document.getElementById("squeue-monitor");
         expect(document.querySelector(".page-content").firstElementChild).toBe(monitor);
         expect(monitor.querySelectorAll("tbody tr")).toHaveLength(2);
-        expect(monitor.querySelector(".squeue-screen").textContent).not.toContain("DANDI-Compute-Submitter");
+        expect(monitor.querySelector(".squeue-screen").textContent).not.toContain("dc-man");
 
         await refreshSqueueMonitor();
         expect(monitor.querySelectorAll("tbody tr")).toHaveLength(2);
-        expect(monitor.querySelector(".squeue-screen").textContent).not.toContain("DANDI-Compute-Submitter");
+        expect(monitor.querySelector(".squeue-screen").textContent).not.toContain("dc-man");
     });
 
     it("renders the disk snapshot's filesystems and quota as meters, with chips coloured by how full", () => {
@@ -5840,7 +5849,7 @@ describe("live squeue monitor", () => {
         expect(monitor.querySelector(".squeue-status").textContent).toBe("live");
         expect(monitor.querySelector(".squeue-age").textContent).toBe("4 min ago");
         expect(monitor.querySelector(".squeue-refresh-failed")).not.toBeNull();
-        expect(monitor.querySelector(".squeue-screen").textContent).toContain("DANDI-Compute-Submitter");
+        expect(monitor.querySelector(".squeue-screen").textContent).toContain("dc-man");
     });
 
     it("pauses polling while the tab is hidden and catches up when it is shown", async () => {
@@ -6327,7 +6336,7 @@ describe("fair-share explanation", () => {
         [id.padStart(30), partition.padEnd(15), name.padEnd(40), state.padStart(2)].join(" ");
     const STDOUT = [
         line("JOBID", "PARTITION", "NAME", "ST"),
-        line("201", "mit_preemptable", "DANDI-Compute-Submitter", "PD"),
+        line("201", "mit_preemptable", "dc-man", "PD"),
         line("202_[1-5%2]", "mit_normal", "nf-preprocessing", "PD"),
     ].join("\n");
     const FAIRSHARE = [
