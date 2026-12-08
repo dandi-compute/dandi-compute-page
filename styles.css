@@ -519,6 +519,11 @@ h1 {
 .sched-note {
     margin: 8px 0 4px;
 }
+.sched-explain {
+    max-width: 80ch;
+    margin: 4px 0 8px;
+    line-height: 1.5;
+}
 .sched-panel .disk-meters {
     margin-top: 4px;
 }

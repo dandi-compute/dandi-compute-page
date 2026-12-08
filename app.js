@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.11.3";
+const APP_VERSION = "1.12.0";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -3154,10 +3154,14 @@ const DISK_KIND = "disk";
 /* Tables launcher/monitor.sh leaves beside the squeue snapshot, each
    "|"-separated with a header line: sprio's breakdown of every pending job's
    priority, this user's sshare fair-share, and the limits of the partitions
-   and QOS the jobs run under (two tables, a blank line between them).
-   Snapshots older than these files, or whose command failed, lack them. */
+   and QOS the jobs run under (two tables, a blank line between them). Then
+   the same for everyone, with other users under pseudonyms: sprio for every
+   pending job in the partitions this user queues in, and sshare for every
+   user of the account with recent usage. Snapshots older than these files,
+   or whose command failed, lack them, and where the cluster hides other
+   users the last two hold this user's rows only. */
 const MONITOR_EXTRA_FILES = {
-    [SQUEUE_KIND]: ["priority.txt", "fairshare.txt", "limits.txt"],
+    [SQUEUE_KIND]: ["priority.txt", "fairshare.txt", "limits.txt", "priority_all.txt", "fairshare_all.txt"],
 };
 const DISK_POLL_INTERVAL_MS = 5 * 60 * 1000;
 // Three missed 30-minute snapshots mark the view stale.
@@ -3739,6 +3743,8 @@ function squeueJobs(stdout) {
     if (!table) return null;
     const column = (test) => table.columns.findIndex(({ label }) => test(label));
     const at = {
+        id: column((l) => l === "JOBID"),
+        name: column((l) => l === "NAME"),
         partition: column((l) => l === "PARTITION"),
         state: column((l) => l === "ST" || l === "STATE"),
         nodes: column((l) => l === "NODES"),
@@ -3756,6 +3762,8 @@ function squeueJobs(stdout) {
         const perCpu = /c$/i.test(memoryCell);
         const memory = parseSlurmMemoryGb(perCpu ? memoryCell.slice(0, -1) : memoryCell);
         return {
+            id: cell("id"),
+            name: cell("name"),
             partition: cell("partition"),
             state: cell("state"),
             cpus,
@@ -3928,6 +3936,138 @@ function renderFairShare(text) {
     return `<div class="sched-facts" title="From sshare. A fair-share factor near 1 means little recent usage against the account's share; near 0, a lot.">${items}</div>`;
 }
 
+const median = (values) => {
+    const sorted = [...values].sort((a, b) => a - b);
+    const middle = Math.floor(sorted.length / 2);
+    return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+};
+const numberCell = (cell) => (/^-?\d+(\.\d+)?$/.test(cell ?? "") ? Number(cell) : null);
+const roughly = (n, digits = 2) => Number(n.toPrecision(digits)).toLocaleString("en-US");
+const formatPoints = (n) => Math.round(n).toLocaleString("en-US");
+const FAIR_SHARE_LOW = 0.1;
+const FAIR_SHARE_HIGH = 0.9;
+
+// Where this user stands among the others, from the tables of every user:
+// the share of other users with a lower fair-share factor, and the rank of
+// the runner's job and of this user's best pending job in each partition (1
+// is next in line). Null parts when the tables hold no other user's rows.
+function queueStanding(files, jobs, me) {
+    const standing = { fairShare: null, runner: null, best: [] };
+    const fairShareTable = parsePipeTables(files["fairshare_all.txt"])[0];
+    if (fairShareTable && me) {
+        const records = tableRecords(fairShareTable);
+        const mine = numberCell(records.find((row) => row.USER === me)?.FAIRSHARE);
+        const others = records
+            .filter((row) => row.USER && row.USER !== me)
+            .map((row) => numberCell(row.FAIRSHARE))
+            .filter((value) => value !== null);
+        if (mine !== null && others.length > 0) {
+            const below = others.filter((value) => value < mine).length;
+            standing.fairShare = { users: others.length, percentile: (100 * below) / others.length };
+        }
+    }
+    const priorityTable = parsePipeTables(files["priority_all.txt"])[0];
+    if (priorityTable) {
+        // A pending job array is 28331361_[5-1000%10] in squeue and 28331361 in sprio.
+        const jobId = (job) => job.id.split("_")[0];
+        const myIds = new Set(jobs.filter((job) => job.id).map(jobId));
+        const rows = tableRecords(priorityTable)
+            .map((row) => ({ id: row.JOBID, partition: row.PARTITION, priority: numberCell(row.PRIORITY) }))
+            .filter((row) => row.partition && row.priority !== null);
+        if (rows.some((row) => !myIds.has(row.id))) {
+            const runnerJob = jobs.find((job) => job.state === "PD" && SQUEUE_INFRASTRUCTURE_JOB_NAMES.has(job.name));
+            const partitions = [...new Set(rows.map((row) => row.partition))].sort();
+            for (const partition of partitions) {
+                const members = rows.filter((row) => row.partition === partition);
+                const rank = (priority) => 1 + members.filter((row) => row.priority > priority).length;
+                const mine = members.filter((row) => myIds.has(row.id));
+                if (mine.length > 0) {
+                    const best = Math.max(...mine.map((row) => row.priority));
+                    standing.best.push({ partition, rank: rank(best), of: members.length });
+                }
+                const runner = runnerJob && members.find((row) => row.id === jobId(runnerJob));
+                if (runner && (!standing.runner || rank(runner.priority) < standing.runner.rank)) {
+                    standing.runner = { partition, rank: rank(runner.priority), of: members.length };
+                }
+            }
+        }
+    }
+    return standing;
+}
+
+// The fair-share figures in plain language, one sentence per item, computed
+// from the snapshot's sshare and sprio tables. Empty without this user's
+// fair-share factor.
+function explainFairShare(files, jobs) {
+    const table = parsePipeTables(files["fairshare.txt"])[0];
+    const record = table ? (tableRecords(table).find((row) => row.USER) ?? tableRecords(table)[0]) : null;
+    const factor = numberCell(record?.FAIRSHARE);
+    if (factor === null) return [];
+    const sentences = [`Our fair-share factor is ~${roughly(factor)} on a 0–1 scale (1 = little recent usage).`];
+    const shares = numberCell(record.NORMSHARES);
+    const usage = numberCell(record.EFFECTVUSAGE);
+    const account = record.ACCOUNT || "our account";
+    if (shares > 0 && usage !== null) {
+        const ratio = usage / shares;
+        const used =
+            ratio >= 1.5 ? `about ${roughly(ratio)}× that share` : `about ${Math.round(100 * ratio)}% of that share`;
+        const whom = shares < 0.01 ? `We're one of many users in ${account}` : `We're a user of ${account}`;
+        sentences.push(`${whom} (normalized share ${shares}) and used ${used} (effective usage ${usage}).`);
+    }
+
+    const priorityRecords = tableRecords(parsePipeTables(files["priority.txt"])[0] ?? { columns: [], rows: [] });
+    const points = priorityRecords.map((row) => numberCell(row.FAIRSHARE)).filter((value) => value !== null);
+    if (points.length > 0 && factor > 0) {
+        const typical = median(points);
+        sentences.push(
+            `In sprio, fair-share adds ~${formatPoints(typical)} points against a maximum of roughly ${roughly(typical / factor)} (derived: points ÷ factor).`
+        );
+    }
+    const partitionFactors = new Map();
+    for (const row of priorityRecords) {
+        const value = numberCell(row.PARTITION_FACTOR);
+        if (row.PARTITION && value !== null) {
+            partitionFactors.set(row.PARTITION, [...(partitionFactors.get(row.PARTITION) ?? []), value]);
+        }
+    }
+    if (partitionFactors.size > 0) {
+        const list = [...partitionFactors]
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([partition, values]) => `${formatPoints(median(values))} on ${partition}`)
+            .join("; ");
+        const where =
+            factor < FAIR_SHARE_LOW
+                ? "ours is close to the minimum"
+                : factor > FAIR_SHARE_HIGH
+                  ? "ours is close to the maximum"
+                  : `ours is ${roughly(factor)} of the way to the maximum`;
+        sentences.push(
+            `The partition factor (${list}) is the same for everyone in a partition, so fair-share is what separates us from other users, and ${where}.`
+        );
+    }
+
+    const standing = queueStanding(files, jobs, record.USER);
+    if (standing.fairShare) {
+        const { users, percentile } = standing.fairShare;
+        sentences.push(
+            `Among ${users.toLocaleString("en-US")} other users of ${account} with recent usage, ours is higher than ${Math.round(percentile)}% of theirs.`
+        );
+    }
+    if (standing.runner) {
+        const { partition, rank, of } = standing.runner;
+        sentences.push(`The runner's own job is pending at rank ${rank} of ${of} in ${partition}.`);
+    }
+    for (const { partition, rank, of } of standing.best) {
+        sentences.push(`Our highest-priority pending job in ${partition} ranks ${rank} of ${of}.`);
+    }
+    return sentences;
+}
+
+function renderFairShareExplanation(files, jobs) {
+    const sentences = explainFairShare(files, jobs);
+    return sentences.length > 0 ? `<p class="sched-explain">${e(sentences.join(" "))}</p>` : "";
+}
+
 const renderSchedulingCaption = (title, note = null) =>
     `<div class="sched-caption"><span>${e(title)}</span>${note ? `<span class="sched-caption-note">${e(note)}</span>` : ""}</div>`;
 
@@ -3948,6 +4088,7 @@ function renderSchedulingPanel(snapshot) {
             "sprio: the weighted parts each job's priority adds up to"
         );
         html += fairShare;
+        html += renderFairShareExplanation(files, jobs);
         if (priority) html += renderPipeTable(priority);
     }
     if (limits.partitions.size > 0 || limits.qos.size > 0) {
@@ -10398,6 +10539,8 @@ if (typeof module !== "undefined" && module.exports) {
         renderSqueueMonitor,
         renderDiskMonitor,
         renderSchedulingPanel,
+        explainFairShare,
+        queueStanding,
         historyDays,
         historyLineTime,
         parseHistoryLines,
