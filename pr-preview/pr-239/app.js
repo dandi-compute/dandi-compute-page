@@ -3174,7 +3174,7 @@ const DISK_CRITICAL_PERCENT = 90;
 // shows pipeline runs only. The Status page (?view=status) shows every job.
 // Both the new "dc-" name and the former "DANDI-" name are matched so the
 // monitor stays correct while jobs under the old name drain during the rename.
-const SQUEUE_INFRASTRUCTURE_JOB_NAMES = new Set(["dc-Submitter", "DANDI-Compute-Submitter"]);
+const SQUEUE_INFRASTRUCTURE_JOB_NAMES = new Set(["dc-man", "DANDI-Compute-Submitter"]);
 // SLURM's compact job state codes, in the order the tally lists them.
 const SLURM_STATE_NAMES = {
     R: "running",
