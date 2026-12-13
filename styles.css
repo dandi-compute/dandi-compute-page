@@ -4388,3 +4388,24 @@ a.prov-hash-link:hover {
         flex-basis: 100%;
     }
 }
+
+/* Blob evictions (the Status page) */
+.eviction-screen {
+    overflow-x: auto;
+}
+.eviction-table {
+    margin-bottom: 12px;
+}
+.eviction-table caption {
+    caption-side: top;
+    text-align: left;
+    padding: 4px 0;
+    color: var(--squeue-dim);
+}
+.eviction-blob {
+    color: inherit;
+}
+.eviction-empty {
+    margin: 4px 0 10px;
+    color: var(--squeue-dim);
+}

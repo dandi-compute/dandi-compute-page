@@ -46,6 +46,11 @@ const {
     PARTITIONS_SPEC_URL,
     BLOB_HEADS_URL,
     renderStatusPage,
+    fetchEvictions,
+    initEvictions,
+    parseTsvRecords,
+    renderEvictions,
+    summarizeEvictions,
     renderSchedulingPanel,
     explainFairShare,
     queueStanding,
@@ -6117,14 +6122,21 @@ describe("common issue summary card", () => {
 });
 
 describe("Status page", () => {
-    it("lays the Status page out as queue, queue history and disk sections with their containers", () => {
+    it("lays the Status page out as queue, queue history, disk and eviction sections with their containers", () => {
         const root = document.createElement("div");
         root.innerHTML = renderStatusPage();
         expect([...root.querySelectorAll(".status-heading")].map((h) => h.textContent)).toEqual([
             "SLURM Queue",
             "Queue History",
             "Disk Usage",
+            "Blob Evictions",
         ]);
+        expect(
+            root
+                .querySelector("#status-evictions-heading")
+                .closest(".status-section")
+                .querySelector("#status-evictions")
+        ).not.toBeNull();
         expect(
             root.querySelector("#status-history-heading").closest(".status-section").querySelector("#status-history")
         ).not.toBeNull();
@@ -6448,6 +6460,100 @@ describe("fair-share explanation", () => {
         const explanation = root.querySelector(".sched-facts + .sched-explain");
         expect(explanation.textContent).toContain("Our fair-share factor is ~0.027");
         expect(explanation.nextElementSibling.matches(".sched-table")).toBe(true);
+    });
+});
+
+describe("blob evictions", () => {
+    const PLAN_TSV = [
+        "key\tpartition\taction\tsize\tlast_modified\taccesses\tscore",
+        "blobs/aaa/aaa/aaaaaaaa-1111\t001\tevict\t200000000000\t2021-06-01T00:00:00.000Z\t0\t1100",
+        "blobs/bbb/bbb/bbbbbbbb-2222\t001\tevict\t50000000000\t2022-01-01T00:00:00.000Z\t3\t60",
+        "blobs/ccc/ccc/cccccccc-3333\t001\tskip\t10000000000\t2022-05-01T00:00:00.000Z\t0\t45",
+        "blobs/ddd/ddd/dddddddd-4444\t002\tevict\t30000000000\t2023-01-01T00:00:00.000Z\t1\t40",
+    ].join("\n");
+    const EVICTED_TSV = [
+        "time\tevent\tkey\tpath\tsize\tjob",
+        "2026-12-14T01:00:00Z\tevicted\tblobs/eee/eee/eeeeeeee-5555\t/orcd/data/dandi/001/s3dandiarchive/blobs/eee/eee/eeeeeeee-5555\t70000000000\t123",
+        "2026-12-14T02:00:00Z\tevicted\tblobs/fff/fff/ffffffff-6666\t/orcd/data/dandi/001/s3dandiarchive/blobs/fff/fff/ffffffff-6666\t30000000000\t123",
+    ].join("\n");
+    const loaded = () => ({ plan: parseTsvRecords(PLAN_TSV), evicted: parseTsvRecords(EVICTED_TSV), error: null });
+    const root = (state) => {
+        const element = document.createElement("div");
+        element.innerHTML = renderEvictions(state);
+        return element;
+    };
+    const cells = (table) =>
+        [...table.querySelectorAll("tbody tr")].map((tr) => [...tr.cells].map((c) => c.textContent));
+
+    afterEach(() => {
+        stopMonitors();
+        vi.restoreAllMocks();
+        sessionStorage.clear();
+    });
+
+    it("tallies each partition's planned, never copied and evicted blobs", () => {
+        const summary = summarizeEvictions(loaded());
+        const tallies = summary.partitions.map((p) => [p.partition, p.evict.count, p.skip.count, p.evicted.count]);
+        expect(tallies).toEqual([
+            ["001", 2, 1, 2],
+            ["002", 1, 0, 0],
+        ]);
+        expect(summary.partitions[0].evicted.bytes).toBe(100000000000);
+        expect(summary.partitions[0].last).toBe("2026-12-14T02:00:00Z");
+        expect(summary.next.map((row) => row.score)).toEqual(["1100", "60", "40"]);
+        expect(summary.recent.map((row) => row.time)).toEqual(["2026-12-14T02:00:00Z", "2026-12-14T01:00:00Z"]);
+    });
+
+    it("shows the partitions, the next blobs to evict by score and the latest evictions", () => {
+        const [partitions, next, recent] = root(loaded()).querySelectorAll(".eviction-table");
+        expect(cells(partitions).map((row) => row[0])).toEqual(["001", "002"]);
+        expect(cells(partitions)[1][4]).toBe("never");
+        expect(next.querySelector("caption").textContent).toBe("Next to evict: the 3 highest scores of 3");
+        expect(cells(next)[0]).toEqual(["aaaaaaaa…", "001", "186G", "2021-06-01", "0", "1,100"]);
+        expect(next.querySelector("a").getAttribute("href")).toBe(
+            "https://dandiarchive.s3.amazonaws.com/blobs/aaa/aaa/aaaaaaaa-1111"
+        );
+        expect(cells(recent).map((row) => row.slice(0, 3))).toEqual([
+            ["2026-12-14", "ffffffff…", "001"],
+            ["2026-12-14", "eeeeeeee…", "001"],
+        ]);
+    });
+
+    it.each([
+        [undefined, "loading", null],
+        [{ plan: null, evicted: null, error: null }, null, "No eviction plan has been published yet."],
+        [{ plan: [], evicted: [], error: null }, null, "The plan evicts nothing."],
+    ])("shows %j as status %s and message %s", (state, status, message) => {
+        const element = root(state);
+        expect(element.querySelector(".squeue-status")?.textContent ?? null).toBe(status);
+        expect(element.querySelector(".eviction-empty")?.textContent ?? null).toBe(message);
+    });
+
+    it("loads both tables from the evictions branch, a missing one as not published", async () => {
+        global.fetch = vi.fn(async (url) =>
+            url.endsWith("/evictions/eviction_plan.tsv")
+                ? new Response(PLAN_TSV, { status: 200 })
+                : new Response("", { status: 404 })
+        );
+        const actual = await fetchEvictions();
+        expect([actual.plan.length, actual.evicted, actual.error]).toEqual([4, null, null]);
+    });
+
+    it("mounts in its container and keeps the last tables when a refresh fails", async () => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        document.body.innerHTML = `<div id="status-evictions"></div>`;
+        global.fetch = vi.fn(
+            async (url) => new Response(url.endsWith("eviction_plan.tsv") ? PLAN_TSV : EVICTED_TSV, { status: 200 })
+        );
+        await initEvictions({ container: document.getElementById("status-evictions") });
+        const view = document.getElementById("blob-evictions");
+        expect(view.querySelectorAll(".eviction-table")).toHaveLength(3);
+
+        global.fetch = vi.fn(async () => new Response("", { status: 500 }));
+        sessionStorage.clear();
+        await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
+        expect(view.querySelectorAll(".eviction-table")).toHaveLength(3);
+        expect(view.querySelector(".squeue-refresh-failed")).not.toBeNull();
     });
 });
 
