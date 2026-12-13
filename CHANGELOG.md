@@ -4,6 +4,7 @@
 
 ### 🚀 Enhancement
 
+- Added a Blob Evictions section to the Status page. It shows each partition's blobs planned for eviction, never copied and already evicted, the next blobs to evict by score, and the latest evictions, from the S3 backup's `evictions` branch of the global logs. ([#240](https://github.com/dandi-compute/dandi-compute-page/pull/240))
 - Added a plain-language explanation of the fair-share factor beside the Status page's sprio table, computed from the live sshare and sprio numbers, with our percentile among other users and the runner job's queue rank when the snapshot records them. ([#238](https://github.com/dandi-compute/dandi-compute-page/pull/238))
 - Marked the dashboard summary as provisional, with a count of runs still confirming, while successful runs await their trace. ([#235](https://github.com/dandi-compute/dandi-compute-page/pull/235))
 - Showed a failed job's common issue in its card's Logs section when other failed jobs ended with the same error, using the Common Issues page's summary card and linking to that page opened at the group with a new `issue` parameter. ([#233](https://github.com/dandi-compute/dandi-compute-page/pull/233))
