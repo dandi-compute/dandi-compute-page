@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.12.1";
+const APP_VERSION = "1.13.0";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -4836,6 +4836,7 @@ function stopMonitors() {
     _liveQueue = null;
     diskMonitor.stop();
     queueHistory.stop();
+    evictionsView.stop();
     _newestMonitorBranch.clear();
 }
 
@@ -5481,6 +5482,232 @@ function createQueueHistory() {
 const queueHistory = createQueueHistory();
 const initQueueHistory = (options) => queueHistory.init(options);
 
+/* ─── Blob evictions (the Status page) ─────────────────────── */
+// The S3 backup keeps each partition at 90% by evicting the largest, oldest,
+// least accessed blobs (dandi-compute-core's `dandicompute backup evict`). The
+// runner publishes its latest plan and the ledger of every blob it deleted to
+// the evictions branch of the global logs.
+const EVICTIONS_BRANCH = "evictions";
+const EVICTION_PLAN_URL = `${GLOBAL_LOGS_RAW_BASE}/${EVICTIONS_BRANCH}/eviction_plan.tsv`;
+const EVICTED_URL = `${GLOBAL_LOGS_RAW_BASE}/${EVICTIONS_BRANCH}/evicted.tsv`;
+const EVICTIONS_POLICY_URL =
+    "https://github.com/dandi-compute/dandi-compute-core/blob/main/docs/backup.md#evicting-blobs";
+const EVICTIONS_SHOWN = 25;
+const EVICTIONS_POLL_INTERVAL_MS = 15 * 60 * 1000;
+
+// A published table's rows, or null when it is not published yet (404).
+async function fetchEvictionTable(url) {
+    const resp = await cachedFetch(url);
+    if (resp.status === 404) return null;
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const rows = parseTsvRecords(await resp.text());
+    return rows;
+}
+
+// { plan, evicted, error }: each table's rows (null when not published yet).
+// Never throws, so a failure stays inside the section.
+async function fetchEvictions() {
+    const [plan, evicted] = await Promise.allSettled([
+        fetchEvictionTable(EVICTION_PLAN_URL),
+        fetchEvictionTable(EVICTED_URL),
+    ]);
+    const failures = [
+        [plan, "eviction_plan.tsv"],
+        [evicted, "evicted.tsv"],
+    ]
+        .filter(([result]) => result.status === "rejected")
+        .map(([result, name]) => `${name} (${result.reason?.message || result.reason})`);
+    const loaded = {
+        plan: plan.status === "fulfilled" ? plan.value : null,
+        evicted: evicted.status === "fulfilled" ? evicted.value : null,
+        error: failures.length > 0 ? `Could not load ${failures.join(" or ")}.` : null,
+    };
+    return loaded;
+}
+
+const evictionNumber = (value) => {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : 0;
+};
+// The partition of an evicted blob, from the mirror path it was deleted from.
+const evictedPartition = (path) => /\/orcd\/data\/dandi\/(\d{3})\//.exec(path ?? "")?.[1] ?? "?";
+
+// Per partition, the blobs the plan evicts and never copies, and those already
+// evicted; then the plan's highest scores, which go first, and the latest evictions.
+function summarizeEvictions({ plan = [], evicted = [] } = {}, shown = EVICTIONS_SHOWN) {
+    const partitions = new Map();
+    const partition = (name) => {
+        if (!partitions.has(name)) {
+            const empty = () => ({ count: 0, bytes: 0 });
+            partitions.set(name, { partition: name, evict: empty(), skip: empty(), evicted: empty(), last: null });
+        }
+        return partitions.get(name);
+    };
+    for (const row of plan ?? []) {
+        const tally = partition(row.partition || "?")[row.action];
+        if (!tally) continue;
+        tally.count += 1;
+        tally.bytes += evictionNumber(row.size);
+    }
+    for (const row of evicted ?? []) {
+        if (row.event !== "evicted") continue;
+        const entry = partition(evictedPartition(row.path));
+        entry.evicted.count += 1;
+        entry.evicted.bytes += evictionNumber(row.size);
+        if (!entry.last || row.time > entry.last) entry.last = row.time;
+    }
+    const next = (plan ?? [])
+        .filter((row) => row.action === "evict")
+        .sort((a, b) => evictionNumber(b.score) - evictionNumber(a.score))
+        .slice(0, shown);
+    const recent = (evicted ?? [])
+        .filter((row) => row.event === "evicted")
+        .sort((a, b) => (a.time < b.time ? 1 : a.time > b.time ? -1 : 0))
+        .slice(0, shown);
+    const summary = {
+        partitions: [...partitions.values()].sort((a, b) => a.partition.localeCompare(b.partition)),
+        next,
+        recent,
+        planned: (plan ?? []).filter((row) => row.action === "evict").length,
+        evictedCount: (evicted ?? []).filter((row) => row.event === "evicted").length,
+    };
+    return summary;
+}
+
+const formatEvictionDate = (text) => {
+    const time = Date.parse(text);
+    return Number.isFinite(time) ? new Date(time).toISOString().slice(0, 10) : "?";
+};
+const formatEvictionTally = ({ count, bytes }) =>
+    `${count.toLocaleString("en-US")} blob${count === 1 ? "" : "s"}, ${formatDfSize(bytes)}`;
+
+// A blob's key as a link to it in the bucket, shown by its content ID's start.
+function renderEvictionBlob(key) {
+    const id = String(key ?? "")
+        .split("/")
+        .pop();
+    const url = `https://dandiarchive.s3.amazonaws.com/${String(key ?? "")
+        .split("/")
+        .map(encodeURIComponent)
+        .join("/")}`;
+    return `<a class="eviction-blob" href="${e(url)}" target="_blank" rel="noopener" title="${e(key)}">${e(id.slice(0, 8))}…</a>`;
+}
+
+function renderEvictionPartitions(partitions) {
+    const header = `<th scope="col">Partition</th><th scope="col" class="squeue-num">Planned to evict</th><th scope="col" class="squeue-num">Never copied</th><th scope="col" class="squeue-num">Evicted so far</th><th scope="col">Last eviction</th>`;
+    const body = partitions
+        .map(
+            (p) =>
+                `<tr><td>${e(p.partition)}</td><td class="squeue-num">${e(formatEvictionTally(p.evict))}</td><td class="squeue-num">${e(formatEvictionTally(p.skip))}</td><td class="squeue-num">${e(formatEvictionTally(p.evicted))}</td><td>${p.last ? e(formatEvictionDate(p.last)) : "never"}</td></tr>`
+        )
+        .join("");
+    return `<table class="squeue-table disk-table eviction-table"><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table>`;
+}
+
+function renderEvictionNext(rows, planned) {
+    if (rows.length === 0) return `<p class="eviction-empty">The plan evicts nothing.</p>`;
+    const header = `<th scope="col">Blob</th><th scope="col">Partition</th><th scope="col" class="squeue-num">Size</th><th scope="col">Uploaded</th><th scope="col" class="squeue-num">Accesses</th><th scope="col" class="squeue-num">Score</th>`;
+    const body = rows
+        .map(
+            (row) =>
+                `<tr><td>${renderEvictionBlob(row.key)}</td><td>${e(row.partition)}</td><td class="squeue-num">${e(formatDfSize(evictionNumber(row.size)))}</td><td>${e(formatEvictionDate(row.last_modified))}</td><td class="squeue-num">${e(evictionNumber(row.accesses).toLocaleString("en-US"))}</td><td class="squeue-num">${e(evictionNumber(row.score).toLocaleString("en-US", { maximumSignificantDigits: 3 }))}</td></tr>`
+        )
+        .join("");
+    const caption = `Next to evict: the ${rows.length} highest scores of ${planned.toLocaleString("en-US")}`;
+    return `<table class="squeue-table disk-table eviction-table"><caption>${e(caption)}</caption><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table>`;
+}
+
+function renderEvictionRecent(rows, total) {
+    if (rows.length === 0) return `<p class="eviction-empty">No blob has been evicted yet.</p>`;
+    const header = `<th scope="col">Evicted</th><th scope="col">Blob</th><th scope="col">Partition</th><th scope="col" class="squeue-num">Size</th>`;
+    const body = rows
+        .map(
+            (row) =>
+                `<tr><td>${e(formatEvictionDate(row.time))}</td><td>${renderEvictionBlob(row.key)}</td><td>${e(evictedPartition(row.path))}</td><td class="squeue-num">${e(formatDfSize(evictionNumber(row.size)))}</td></tr>`
+        )
+        .join("");
+    const caption = `Latest evictions: ${rows.length} of ${total.toLocaleString("en-US")}`;
+    return `<table class="squeue-table disk-table eviction-table"><caption>${e(caption)}</caption><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table>`;
+}
+
+// The Blob Evictions widget. `state` is what fetchEvictions returned, or
+// undefined while loading.
+function renderEvictions(state) {
+    let status = "";
+    let body;
+    if (state === undefined) {
+        status = renderSqueueStatus("connecting", "loading");
+        body = "";
+    } else if (state.error && !state.plan && !state.evicted) {
+        status = renderSqueueStatus("error", "unavailable");
+        body = `<pre class="squeue-text squeue-stderr">${e(state.error)}</pre>`;
+    } else if (!state.plan && !state.evicted) {
+        body = `<p class="eviction-empty">No eviction plan has been published yet.</p>`;
+    } else {
+        const summary = summarizeEvictions(state);
+        body = [
+            renderEvictionPartitions(summary.partitions),
+            renderEvictionNext(summary.next, summary.planned),
+            renderEvictionRecent(summary.recent, summary.evictedCount),
+        ].join("");
+        if (state.error) status = `<span class="squeue-refresh-failed" title="${e(state.error)}">refresh failed</span>`;
+    }
+    const source = `${GLOBAL_LOGS_REPO_URL}/tree/${EVICTIONS_BRANCH}`;
+    return `
+<div class="squeue-bar">
+    <span class="squeue-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+    <a class="squeue-source" href="${e(EVICTIONS_POLICY_URL)}" target="_blank" rel="noopener">policy ↗</a>
+    <span class="squeue-bar-spacer"></span>
+    ${status}<a class="squeue-source" href="${e(source)}" target="_blank" rel="noopener">${e(EVICTIONS_BRANCH)} ↗</a>
+</div>
+<div class="history-screen eviction-screen">${body}</div>`;
+}
+
+function createEvictionsView() {
+    let state = undefined;
+    let element = null;
+    let timer = null;
+
+    function draw() {
+        if (element) element.innerHTML = renderEvictions(state);
+    }
+
+    async function load() {
+        const loaded = await fetchEvictions();
+        // A failed refresh keeps the tables last loaded.
+        state = loaded.error && state && (state.plan || state.evicted) ? { ...state, error: loaded.error } : loaded;
+        draw();
+    }
+
+    function init({ container }) {
+        if (!container) return Promise.resolve();
+        element = document.createElement("section");
+        element.id = "blob-evictions";
+        element.className = "squeue-monitor history-monitor";
+        element.setAttribute("aria-label", "Blob evictions of the S3 backup");
+        container.replaceChildren(element);
+        draw();
+        if (timer === null) {
+            timer = setInterval(() => {
+                if (document.visibilityState !== "hidden") load();
+            }, EVICTIONS_POLL_INTERVAL_MS);
+        }
+        return load();
+    }
+
+    function stop() {
+        if (timer !== null) clearInterval(timer);
+        timer = null;
+        element = null;
+        state = undefined;
+    }
+
+    return { init, stop };
+}
+
+const evictionsView = createEvictionsView();
+const initEvictions = (options) => evictionsView.init(options);
+
 /* ─── Status page ───────────────────────────────────────────── */
 function renderStatusPage() {
     return `
@@ -5497,6 +5724,10 @@ function renderStatusPage() {
     <section class="status-section" aria-labelledby="status-disk-heading">
         <h2 class="status-heading" id="status-disk-heading">Disk Usage</h2>
         <div id="status-disk"></div>
+    </section>
+    <section class="status-section" aria-labelledby="status-evictions-heading">
+        <h2 class="status-heading" id="status-evictions-heading">Blob Evictions</h2>
+        <div id="status-evictions"></div>
     </section>
 </div>`;
 }
@@ -10396,7 +10627,7 @@ async function init() {
     if (_viewMode === "status") {
         setPageCopy(
             "Cluster Status",
-            `The SLURM queue and disk usage on MIT Engaging, from the snapshots the runner records to <a href="${GLOBAL_LOGS_REPO_URL}" target="_blank" rel="noopener">dandi-compute-global-logs</a>.`
+            `The SLURM queue, disk usage and blob evictions on MIT Engaging, from the snapshots the runner records to <a href="${GLOBAL_LOGS_REPO_URL}" target="_blank" rel="noopener">dandi-compute-global-logs</a>.`
         );
         // Nothing else to load: the monitors are the page.
         document.getElementById("runs").innerHTML = renderStatusPage();
@@ -10405,6 +10636,7 @@ async function init() {
         initQueuePriorities();
         initQueueHistory({ container: document.getElementById("status-history") });
         initDiskMonitor({ container: document.getElementById("status-disk") });
+        initEvictions({ container: document.getElementById("status-evictions") });
         return;
     }
     if (_viewMode === "archive") {
@@ -10485,6 +10717,11 @@ if (typeof module !== "undefined" && module.exports) {
         parseSqueueTable,
         planBlobHeads,
         renderBlobHeads,
+        fetchEvictions,
+        initEvictions,
+        parseTsvRecords,
+        renderEvictions,
+        summarizeEvictions,
         createBlobHeadMoves,
         PARTITIONS_SPEC_URL,
         BLOB_HEADS_URL,
