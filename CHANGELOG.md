@@ -4,6 +4,7 @@
 
 ### 🚀 Enhancement
 
+- Listed the cluster's reservations, such as upcoming maintenance, in the Status page's scheduling panel when the squeue snapshot records them. ([#241](https://github.com/dandi-compute/dandi-compute-page/pull/241))
 - Added a Blob Evictions section to the Status page. It shows each partition's blobs planned for eviction, never copied and already evicted, the next blobs to evict by score, and the latest evictions, from the S3 backup's `evictions` branch of the global logs. ([#240](https://github.com/dandi-compute/dandi-compute-page/pull/240))
 - Added a plain-language explanation of the fair-share factor beside the Status page's sprio table, computed from the live sshare and sprio numbers, with our percentile among other users and the runner job's queue rank when the snapshot records them. ([#238](https://github.com/dandi-compute/dandi-compute-page/pull/238))
 - Marked the dashboard summary as provisional, with a count of runs still confirming, while successful runs await their trace. ([#235](https://github.com/dandi-compute/dandi-compute-page/pull/235))
@@ -25,6 +26,7 @@
 
 ### 🐛 Bug Fix
 
+- Fixed squeue snapshots failing to parse when a pending reason contains spaces, such as `(ReqNodeNotAvail, Reserved for maintenance)`. ([#241](https://github.com/dandi-compute/dandi-compute-page/pull/241))
 - Matched the squeue monitor's always-on submitter job by its new `dc-man` name so the dashboard keeps hiding it and keeps the pending-runner highlight after DANDI Compute's SLURM jobs are renamed to a `dc-` prefix. The former `DANDI-Compute-Submitter` name is still matched so the monitor stays correct while old-named jobs drain. ([#239](https://github.com/dandi-compute/dandi-compute-page/pull/239))
 - Grouped visualization plots by their full folder, so each probe's quality control plots stay apart and each QC card shows its own probe's plot. QC plots now also stay in the Visualizations gallery, which no longer empties and vanishes once a run's QC loads. ([#229](https://github.com/dandi-compute/dandi-compute-page/pull/229))
 - Read the Blob heads section's sizes from the backup dashboard on the global logs' `backup-status` branch, where the runner now publishes it, instead of dandi/backup-status. ([#237](https://github.com/dandi-compute/dandi-compute-page/pull/237))

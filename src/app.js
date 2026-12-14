@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.13.0";
+const APP_VERSION = "1.14.0";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -3159,9 +3159,17 @@ const DISK_KIND = "disk";
    pending job in the partitions this user queues in, and sshare for every
    user of the account with recent usage. Snapshots older than these files,
    or whose command failed, lack them, and where the cluster hides other
-   users the last two hold this user's rows only. */
+   users those two hold this user's rows only. Last, the cluster's
+   reservations, such as upcoming maintenance. */
 const MONITOR_EXTRA_FILES = {
-    [SQUEUE_KIND]: ["priority.txt", "fairshare.txt", "limits.txt", "priority_all.txt", "fairshare_all.txt"],
+    [SQUEUE_KIND]: [
+        "priority.txt",
+        "fairshare.txt",
+        "limits.txt",
+        "priority_all.txt",
+        "fairshare_all.txt",
+        "reservations.txt",
+    ],
 };
 const DISK_POLL_INTERVAL_MS = 5 * 60 * 1000;
 // Three missed 30-minute snapshots mark the view stale.
@@ -3496,6 +3504,14 @@ function parseSqueueTable(text) {
         spans.push([start, i]);
     }
     const labels = lines[0].trim().split(/\s+/);
+    // A pending reason with spaces, e.g. "(ReqNodeNotAvail, Reserved for
+    // maintenance)", leaves blank gaps in the last column, so its spans merge.
+    const lastLabel = labels[labels.length - 1];
+    if (lastLabel.startsWith("NODELIST")) {
+        const reasonStart = lines[0].lastIndexOf(lastLabel);
+        const first = spans.findIndex(([start]) => start >= reasonStart);
+        if (first >= 0) spans.splice(first, spans.length, [spans[first][0], spans[spans.length - 1][1]]);
+    }
     if (spans.length !== labels.length) return null;
     const columns = spans.map(([start, end], index) => ({
         label: labels[index],
@@ -4098,6 +4114,11 @@ function renderSchedulingPanel(snapshot) {
             .map((table) => renderPipeTable(table))
             .join("");
         html += `<details class="sched-limits"><summary>Partition and QOS limits</summary>${tables}</details>`;
+    }
+    const reservations = parsePipeTables(files["reservations.txt"])[0];
+    if (reservations) {
+        html += renderSchedulingCaption("Reservations", "nodes held back, e.g. for maintenance");
+        html += renderPipeTable(reservations);
     }
     return `<div class="sched-panel" aria-label="Scheduling details">${html}</div>`;
 }
