@@ -4846,6 +4846,48 @@ describe("live squeue monitor", () => {
         expect(summarizeSqueueJobs("slurm_load_jobs error: Socket timed out\n")).toBeNull();
     });
 
+    // An excerpt of monitor/2026-12-13's 19/20261213T193003-squeue snapshot,
+    // whose reasons with spaces leave blank gaps in the NODELIST(REASON) column.
+    const MAINTENANCE_SQUEUE_STDOUT = [
+        "                         JOBID PARTITION       NAME                                     ST       TIME  NODES CP MIN_MEMORY   PRIORITY QOS        NODELIST(REASON)",
+        "                   32282421_39 mit_preemptable dc-dispatch-aind-ephys                   PD       0:00      1  1         1G      48301 normal     (ReqNodeNotAvail)",
+        "                    32282421_6 mit_preemptable dc-dispatch-aind-ephys                   PD       0:00      1  1         1G      48301 normal     (ReqNodeNotAvail, Reserved for",
+        "                   30967997_23 mit_preemptable dandicompute-dispatch-aind-ephys         PD       0:00      1  1         1G      42378 normal     (ReqNodeNotAvail, Reserved for",
+        "                    32316583_9 mit_preemptable dc-Backup-Blobs                           R 1-04:51:12      1  1         1G      41099 normal     node1380",
+    ].join("\n");
+
+    it.each([
+        ["cut at 30 characters", MAINTENANCE_SQUEUE_STDOUT, "(ReqNodeNotAvail, Reserved for"],
+        [
+            "in full",
+            MAINTENANCE_SQUEUE_STDOUT.replaceAll("Reserved for", "Reserved for maintenance)"),
+            "(ReqNodeNotAvail, Reserved for maintenance)",
+        ],
+    ])("parses a squeue table whose reasons have spaces, %s", (_, stdout, reason) => {
+        const table = parseSqueueTable(stdout);
+        expect(table.columns.map(({ label }) => label)).toEqual([
+            "JOBID",
+            "PARTITION",
+            "NAME",
+            "ST",
+            "TIME",
+            "NODES",
+            "CP",
+            "MIN_MEMORY",
+            "PRIORITY",
+            "QOS",
+            "NODELIST(REASON)",
+        ]);
+        expect(table.rows.map((row) => row[10])).toEqual(["(ReqNodeNotAvail)", reason, reason, "node1380"]);
+        expect(summarizeSqueueJobs(stdout)).toEqual({
+            jobs: 4,
+            states: [
+                ["R", 1],
+                ["PD", 3],
+            ],
+        });
+    });
+
     it("reads the newest snapshot from today's day branch", async () => {
         global.fetch = serveGlobalLogs({ "monitor/2026-11-05": snapshotFiles("14/20261105T144502-squeue") });
 
@@ -4867,6 +4909,7 @@ describe("live squeue monitor", () => {
                 "limits.txt": null,
                 "priority_all.txt": null,
                 "fairshare_all.txt": null,
+                "reservations.txt": null,
             },
         });
         const urls = global.fetch.mock.calls.map(([url]) => url);
@@ -6309,6 +6352,20 @@ describe("scheduling panel", () => {
         const priority = root.querySelectorAll(".sched-panel > .sched-table tbody tr");
         expect(priority).toHaveLength(1);
         expect(root.querySelectorAll(".sched-limits table")).toHaveLength(2);
+    });
+
+    it("lists the cluster's reservations", () => {
+        const reservations = [
+            "NAME|STATE|STARTTIME|ENDTIME|DURATION|PARTITION|NODECNT|NODES|FLAGS",
+            "maint_dec|INACTIVE|2026-12-16T06:00:00|2026-12-16T18:00:00|12:00:00|(null)|412|node[1300-1711]|MAINT,SPEC_NODES",
+        ].join("\n");
+        const root = document.createElement("div");
+        root.innerHTML = renderSchedulingPanel({ stdout: STDOUT, files: { "reservations.txt": reservations } });
+
+        const captions = [...root.querySelectorAll(".sched-caption > span:first-child")].map((c) => c.textContent);
+        expect(captions).toContain("Reservations");
+        const cells = [...root.querySelectorAll(".sched-panel > .sched-table tbody td")].map((td) => td.textContent);
+        expect(cells.slice(0, 2)).toEqual(["maint_dec", "INACTIVE"]);
     });
 
     it("follows the squeue terminal only when asked for", () => {
