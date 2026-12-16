@@ -4,7 +4,7 @@
 
 ### 🚀 Enhancement
 
-- Added a Checksum Coverage section to the Status page. It shows how much of the S3 backup's blob mirror has a checksum verified in the last 90 days, in total and per blob head, with what is left never read or overdue and the heads with no recent run, so the dc-Verify-Checksums tasks in the live queue can be read against it. ([#PR](https://github.com/dandi-compute/dandi-compute-page/pull/PR))
+- Added a Checksum Coverage section to the Status page. It shows how much of the S3 backup's blob mirror has a checksum verified in the last 90 days, in total and per blob head, with what is left never read or overdue and the heads with no recent run, so the dc-Verify-Checksums tasks in the live queue can be read against it. ([#242](https://github.com/dandi-compute/dandi-compute-page/pull/242))
 - Listed the cluster's reservations, such as upcoming maintenance, in the Status page's scheduling panel when the squeue snapshot records them. ([#241](https://github.com/dandi-compute/dandi-compute-page/pull/241))
 - Added a Blob Evictions section to the Status page. It shows each partition's blobs planned for eviction, never copied and already evicted, the next blobs to evict by score, and the latest evictions, from the S3 backup's `evictions` branch of the global logs. ([#240](https://github.com/dandi-compute/dandi-compute-page/pull/240))
 - Added a plain-language explanation of the fair-share factor beside the Status page's sprio table, computed from the live sshare and sprio numbers, with our percentile among other users and the runner job's queue rank when the snapshot records them. ([#238](https://github.com/dandi-compute/dandi-compute-page/pull/238))
