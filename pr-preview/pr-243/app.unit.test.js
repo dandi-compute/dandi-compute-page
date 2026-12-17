@@ -48,6 +48,10 @@ const {
     renderStatusPage,
     fetchEvictions,
     initEvictions,
+    fetchChecksumCoverage,
+    initChecksumCoverage,
+    renderChecksumCoverage,
+    checksumPercent,
     parseTsvRecords,
     renderEvictions,
     summarizeEvictions,
@@ -6165,15 +6169,22 @@ describe("common issue summary card", () => {
 });
 
 describe("Status page", () => {
-    it("lays the Status page out as queue, queue history, disk and eviction sections with their containers", () => {
+    it("lays the Status page out as queue, queue history, disk, checksum and eviction sections with their containers", () => {
         const root = document.createElement("div");
         root.innerHTML = renderStatusPage();
         expect([...root.querySelectorAll(".status-heading")].map((h) => h.textContent)).toEqual([
             "SLURM Queue",
             "Queue History",
             "Disk Usage",
+            "Checksum Coverage",
             "Blob Evictions",
         ]);
+        expect(
+            root
+                .querySelector("#status-checksums-heading")
+                .closest(".status-section")
+                .querySelector("#status-checksums")
+        ).not.toBeNull();
         expect(
             root
                 .querySelector("#status-evictions-heading")
@@ -6610,6 +6621,134 @@ describe("blob evictions", () => {
         sessionStorage.clear();
         await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
         expect(view.querySelectorAll(".eviction-table")).toHaveLength(3);
+        expect(view.querySelector(".squeue-refresh-failed")).not.toBeNull();
+    });
+});
+
+describe("checksum coverage", () => {
+    const TB = 1e12;
+    const head = (name, extra = {}) => ({
+        head: name,
+        recorded: true,
+        stale: false,
+        ended: "2026-12-15T12:00:00+00:00",
+        finished: true,
+        listed: true,
+        mirrored_blobs: 100,
+        mirrored_bytes: 50 * TB,
+        current_blobs: 90,
+        current_bytes: 40 * TB,
+        never_read_blobs: 4,
+        never_read_bytes: 2 * TB,
+        overdue_blobs: 6,
+        overdue_bytes: 8 * TB,
+        unverifiable_blobs: 1,
+        mismatched_blobs: 0,
+        oldest_checksum: "2026-08-01T00:00:00+00:00",
+        ...extra,
+    });
+    const COVERAGE = {
+        updated: "2026-12-16T06:07:00-05:00",
+        stale_days: 7,
+        heads: [
+            head("0"),
+            head("1", { finished: false, stopped_by: "SIGTERM" }),
+            head("e", { stale: true, ended: "2026-12-08T12:00:00+00:00" }),
+            { head: "f", recorded: false, stale: true },
+        ],
+        total: {
+            mirrored_blobs: 300,
+            mirrored_bytes: 150 * TB,
+            current_blobs: 270,
+            current_bytes: 120 * TB,
+            never_read_blobs: 12,
+            never_read_bytes: 6 * TB,
+            overdue_blobs: 18,
+            overdue_bytes: 24 * TB,
+            oldest_checksum: "2026-08-01T00:00:00+00:00",
+            last_run: "2026-12-15T12:00:00+00:00",
+            stale_heads: ["e", "f"],
+            stale_days: 7,
+        },
+    };
+    const root = (state) => {
+        const element = document.createElement("div");
+        element.innerHTML = renderChecksumCoverage(state);
+        return element;
+    };
+    const cells = (element) =>
+        [...element.querySelectorAll(".checksum-table tbody tr")].map((tr) => [...tr.cells].map((c) => c.textContent));
+
+    afterEach(() => {
+        stopMonitors();
+        vi.restoreAllMocks();
+        sessionStorage.clear();
+    });
+
+    it.each([
+        [40, 50, 80],
+        [2, 3, 66.6],
+        [3, 3, 100],
+        [0, 0, null],
+    ])("rounds %d of %d down to %s%%", (current, total, expected) => {
+        expect(checksumPercent(current, total)).toBe(expected);
+    });
+
+    it("shows the total current with what is left, and flags the heads with no run lately", () => {
+        const element = root({ data: COVERAGE, error: null });
+        expect(element.querySelector(".checksum-percent").textContent).toBe("80% current");
+        expect(element.querySelector(".checksum-detail").textContent).toContain("90% of blobs");
+        expect(element.querySelector(".checksum-detail").textContent).toContain("oldest 2026-08-01");
+        expect(element.querySelector(".checksum-stale-note").textContent).toBe(
+            "⚠️ No run recorded in 7 days for heads e, f."
+        );
+    });
+
+    it("lists each head with its share current and its last run", () => {
+        const rows = cells(root({ data: COVERAGE, error: null }));
+        expect(rows.map((row) => [row[0], row[1], row.at(-1)])).toEqual([
+            ["0", "80%", "2026-12-15 12:00"],
+            ["1", "80%", "2026-12-15 12:00 (stopped)"],
+            ["e", "80%", "⚠️ 2026-12-08 12:00"],
+            ["f", "—", "⚠️ no run recorded"],
+        ]);
+    });
+
+    it.each([
+        [undefined, null],
+        [{ data: null, error: null }, "No checksum coverage has been published yet."],
+        [
+            { data: { ...COVERAGE, total: { ...COVERAGE.total, mirrored_bytes: 0 } }, error: null },
+            "No checksum run has recorded its coverage yet.",
+        ],
+    ])("says when there is nothing to show (%#)", (state, message) => {
+        expect(root(state).querySelector(".eviction-empty")?.textContent ?? null).toBe(message);
+    });
+
+    it.each([
+        [404, "", { data: null, error: null }],
+        [500, "", { data: null, error: "Could not load checksums.json (HTTP 500)." }],
+        [200, "{}", { data: null, error: "Could not load checksums.json (unreadable)." }],
+    ])("loads nothing on HTTP %d", async (status, body, expected) => {
+        global.fetch = vi.fn(async () => new Response(body, { status }));
+        expect(await fetchChecksumCoverage()).toEqual(expected);
+    });
+
+    it("mounts in its container from the backup-status branch and keeps the last coverage when a refresh fails", async () => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        document.body.innerHTML = `<div id="status-checksums"></div>`;
+        global.fetch = vi.fn(async () => new Response(JSON.stringify(COVERAGE), { status: 200 }));
+        await initChecksumCoverage({ container: document.getElementById("status-checksums") });
+        expect(global.fetch.mock.calls[0][0]).toBe(
+            "https://raw.githubusercontent.com/dandi-compute/dandi-compute-global-logs/refs/heads/backup-status/data/checksums.json"
+        );
+        const view = document.getElementById("checksum-coverage");
+        expect(view.querySelectorAll(".checksum-table tbody tr")).toHaveLength(4);
+
+        global.fetch = vi.fn(async () => new Response("", { status: 500 }));
+        sessionStorage.clear();
+        await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
+        expect(view.querySelectorAll(".checksum-table tbody tr")).toHaveLength(4);
         expect(view.querySelector(".squeue-refresh-failed")).not.toBeNull();
     });
 });
