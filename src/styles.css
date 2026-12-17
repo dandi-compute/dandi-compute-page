@@ -4409,3 +4409,47 @@ a.prov-hash-link:hover {
     margin: 4px 0 10px;
     color: var(--squeue-dim);
 }
+
+/* Checksum coverage (the Status page) */
+.checksum-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    margin: 4px 0 10px;
+}
+.checksum-percent {
+    font-weight: 600;
+}
+.checksum-detail {
+    color: var(--squeue-dim);
+}
+.checksum-bar {
+    display: inline-block;
+    position: relative;
+    width: 120px;
+    height: 8px;
+    border-radius: 4px;
+    background: var(--squeue-dim);
+    opacity: 0.85;
+    overflow: hidden;
+    vertical-align: middle;
+}
+.checksum-bar-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    background: #3fb950;
+}
+.checksum-stale td {
+    color: #d29922;
+}
+.checksum-stale-note {
+    margin: 0 0 10px;
+    color: #d29922;
+}
+.checksum-table caption {
+    caption-side: top;
+    text-align: left;
+    padding: 4px 0;
+    color: var(--squeue-dim);
+}

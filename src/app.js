@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.14.0";
+const APP_VERSION = "1.15.0";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -4858,6 +4858,7 @@ function stopMonitors() {
     diskMonitor.stop();
     queueHistory.stop();
     evictionsView.stop();
+    checksumCoverageView.stop();
     _newestMonitorBranch.clear();
 }
 
@@ -5729,6 +5730,201 @@ function createEvictionsView() {
 const evictionsView = createEvictionsView();
 const initEvictions = (options) => evictionsView.init(options);
 
+/* ─── Checksum coverage (the Status page) ───────────────────── */
+// Each dc-Verify-Checksums task of the S3 backup records, when it ends, how much
+// of its blob head has a checksum that matched the bucket in the last 90 days
+// (dandi-compute-core's `verify-checksums`). The backup dashboard gathers the
+// sixteen records into data/checksums.json on the global logs' backup-status branch.
+const CHECKSUMS_URL = `${GLOBAL_LOGS_RAW_BASE}/backup-status/data/checksums.json`;
+const CHECKSUMS_SOURCE_URL = `${GLOBAL_LOGS_REPO_URL}/blob/backup-status/data/checksums.json`;
+const CHECKSUMS_DOCS_URL =
+    "https://github.com/dandi-compute/dandi-compute-core/blob/main/docs/backup.md#checksum-coverage";
+const CHECKSUMS_POLL_INTERVAL_MS = 15 * 60 * 1000;
+
+const isChecksumCoverage = (data) => Array.isArray(data?.heads) && !!data?.total && typeof data.total === "object";
+const checksumNumber = (value) => (Number.isFinite(value) && value >= 0 ? value : 0);
+
+// { data, error }: data is null while nothing is published yet (404).
+// Never throws, so a failure stays inside the section.
+async function fetchChecksumCoverage() {
+    try {
+        const resp = await cachedFetch(CHECKSUMS_URL);
+        if (resp.status === 404) return { data: null, error: null };
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        if (!isChecksumCoverage(data)) throw new Error("unreadable");
+        return { data, error: null };
+    } catch (err) {
+        return { data: null, error: `Could not load checksums.json (${err?.message || err}).` };
+    }
+}
+
+// The share of `total` that `current` is, rounded down so that 100% means all of it; null without a total.
+function checksumPercent(current, total) {
+    if (!(total > 0)) return null;
+    const percent = Math.floor((checksumNumber(current) / total) * 1000) / 10;
+    return percent;
+}
+
+const formatChecksumDate = (text) => (typeof text === "string" && text.length >= 10 ? text.slice(0, 10) : "—");
+const formatChecksumRun = (text) =>
+    typeof text === "string" && text.length >= 16 ? text.slice(0, 16).replace("T", " ") : "—";
+const formatChecksumTally = (blobs, bytes) =>
+    checksumNumber(blobs) === 0
+        ? "0"
+        : `${checksumNumber(blobs).toLocaleString("en-US")} (${formatDfSize(checksumNumber(bytes))})`;
+
+function renderChecksumBar(percent) {
+    if (percent === null) return "";
+    const width = Math.max(0, Math.min(100, percent));
+    const bar = `<span class="checksum-bar" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${e(percent)}" aria-label="${e(`${percent}% current`)}"><span class="checksum-bar-fill" style="width: ${width}%"></span></span>`;
+    return bar;
+}
+
+// The total: how much of the mirror is current, what is left never read or
+// overdue, the oldest checksum, and which heads have had no run lately.
+function renderChecksumSummary(total, staleDays) {
+    const bytesPercent = checksumPercent(total.current_bytes, total.mirrored_bytes);
+    if (bytesPercent === null) return `<p class="eviction-empty">No checksum run has recorded its coverage yet.</p>`;
+    const blobsPercent = checksumPercent(total.current_blobs, total.mirrored_blobs);
+    const stale = Array.isArray(total.stale_heads) ? total.stale_heads : [];
+    const parts = [
+        `${formatDfSize(checksumNumber(total.current_bytes))} of ${formatDfSize(total.mirrored_bytes)}`,
+        blobsPercent === null ? null : `${blobsPercent}% of blobs`,
+        `never read ${formatChecksumTally(total.never_read_blobs, total.never_read_bytes)}`,
+        `overdue ${formatChecksumTally(total.overdue_blobs, total.overdue_bytes)}`,
+        `oldest ${formatChecksumDate(total.oldest_checksum)}`,
+    ].filter(Boolean);
+    const warning =
+        stale.length > 0
+            ? `<p class="checksum-stale-note">⚠️ No run recorded in ${e(staleDays)} days for head${stale.length > 1 ? "s" : ""} ${e(stale.join(", "))}.</p>`
+            : "";
+    const summary = `<div class="checksum-summary"><span class="checksum-percent">${e(bytesPercent)}% current</span>${renderChecksumBar(bytesPercent)}<span class="checksum-detail">${e(parts.join(" · "))}</span></div>${warning}`;
+    return summary;
+}
+
+function renderChecksumHeads(heads) {
+    const header = [
+        ["Head", false],
+        ["Current", true],
+        ["", false],
+        ["Never read", true],
+        ["Overdue", true],
+        ["Unverifiable", true],
+        ["Mismatched", true],
+        ["Oldest checksum", false],
+        ["Last run", false],
+    ]
+        .map(([label, numeric]) => `<th scope="col"${numeric ? ' class="squeue-num"' : ""}>${e(label)}</th>`)
+        .join("");
+    const body = heads
+        .map((head) => {
+            const name = `<td><code>${e(head.head)}</code></td>`;
+            if (!head.recorded) {
+                return `<tr class="checksum-stale">${name}<td colspan="7">—</td><td>⚠️ no run recorded</td></tr>`;
+            }
+            const percent = checksumPercent(head.current_bytes, head.mirrored_bytes);
+            const notes = [head.finished === false ? "stopped" : null, head.listed === false ? "not all listed" : null]
+                .filter(Boolean)
+                .join(", ");
+            const run = `${head.stale ? "⚠️ " : ""}${formatChecksumRun(head.ended)}${notes ? ` (${notes})` : ""}`;
+            const current = percent === null ? "—" : `${percent}%`;
+            const title = `${formatDfSize(checksumNumber(head.current_bytes))} of ${formatDfSize(checksumNumber(head.mirrored_bytes))}`;
+            const cells = [
+                name,
+                `<td class="squeue-num" title="${e(title)}">${e(current)}</td>`,
+                `<td>${renderChecksumBar(percent)}</td>`,
+                `<td class="squeue-num">${e(formatChecksumTally(head.never_read_blobs, head.never_read_bytes))}</td>`,
+                `<td class="squeue-num">${e(formatChecksumTally(head.overdue_blobs, head.overdue_bytes))}</td>`,
+                `<td class="squeue-num">${e(checksumNumber(head.unverifiable_blobs).toLocaleString("en-US"))}</td>`,
+                `<td class="squeue-num">${e(checksumNumber(head.mismatched_blobs).toLocaleString("en-US"))}</td>`,
+                `<td>${e(formatChecksumDate(head.oldest_checksum))}</td>`,
+                `<td>${e(run)}</td>`,
+            ];
+            return `<tr${head.stale ? ' class="checksum-stale"' : ""}>${cells.join("")}</tr>`;
+        })
+        .join("");
+    const table = `<table class="squeue-table disk-table checksum-table"><caption>Per blob head, as its last dc-Verify-Checksums task left it</caption><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table>`;
+    return table;
+}
+
+// The Checksum Coverage widget. `state` is what fetchChecksumCoverage returned,
+// or undefined while loading.
+function renderChecksumCoverage(state) {
+    let status = "";
+    let body;
+    if (state === undefined) {
+        status = renderSqueueStatus("connecting", "loading");
+        body = "";
+    } else if (state.error && !state.data) {
+        status = renderSqueueStatus("error", "unavailable");
+        body = `<pre class="squeue-text squeue-stderr">${e(state.error)}</pre>`;
+    } else if (!state.data) {
+        body = `<p class="eviction-empty">No checksum coverage has been published yet.</p>`;
+    } else {
+        body =
+            renderChecksumSummary(state.data.total, state.data.stale_days ?? state.data.total.stale_days ?? "?") +
+            renderChecksumHeads(state.data.heads);
+        if (state.error) status = `<span class="squeue-refresh-failed" title="${e(state.error)}">refresh failed</span>`;
+    }
+    const updated = state?.data?.updated
+        ? `<span class="squeue-age">as of ${e(formatChecksumRun(state.data.updated))}</span>`
+        : "";
+    return `
+<div class="squeue-bar">
+    <span class="squeue-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+    <a class="squeue-source" href="${e(CHECKSUMS_DOCS_URL)}" target="_blank" rel="noopener">about ↗</a>
+    <span class="squeue-bar-spacer"></span>
+    ${updated}${status}<a class="squeue-source" href="${e(CHECKSUMS_SOURCE_URL)}" target="_blank" rel="noopener">checksums.json ↗</a>
+</div>
+<div class="history-screen eviction-screen">${body}</div>`;
+}
+
+function createChecksumCoverageView() {
+    let state = undefined;
+    let element = null;
+    let timer = null;
+
+    function draw() {
+        if (element) element.innerHTML = renderChecksumCoverage(state);
+    }
+
+    async function load() {
+        const loaded = await fetchChecksumCoverage();
+        // A failed refresh keeps the coverage last loaded.
+        state = loaded.error && state?.data ? { ...state, error: loaded.error } : loaded;
+        draw();
+    }
+
+    function init({ container }) {
+        if (!container) return Promise.resolve();
+        element = document.createElement("section");
+        element.id = "checksum-coverage";
+        element.className = "squeue-monitor history-monitor";
+        element.setAttribute("aria-label", "Checksum coverage of the S3 backup");
+        container.replaceChildren(element);
+        draw();
+        if (timer === null) {
+            timer = setInterval(() => {
+                if (document.visibilityState !== "hidden") load();
+            }, CHECKSUMS_POLL_INTERVAL_MS);
+        }
+        return load();
+    }
+
+    function stop() {
+        if (timer !== null) clearInterval(timer);
+        timer = null;
+        element = null;
+        state = undefined;
+    }
+
+    return { init, stop };
+}
+
+const checksumCoverageView = createChecksumCoverageView();
+const initChecksumCoverage = (options) => checksumCoverageView.init(options);
+
 /* ─── Status page ───────────────────────────────────────────── */
 function renderStatusPage() {
     return `
@@ -5745,6 +5941,10 @@ function renderStatusPage() {
     <section class="status-section" aria-labelledby="status-disk-heading">
         <h2 class="status-heading" id="status-disk-heading">Disk Usage</h2>
         <div id="status-disk"></div>
+    </section>
+    <section class="status-section" aria-labelledby="status-checksums-heading">
+        <h2 class="status-heading" id="status-checksums-heading">Checksum Coverage</h2>
+        <div id="status-checksums"></div>
     </section>
     <section class="status-section" aria-labelledby="status-evictions-heading">
         <h2 class="status-heading" id="status-evictions-heading">Blob Evictions</h2>
@@ -10648,7 +10848,7 @@ async function init() {
     if (_viewMode === "status") {
         setPageCopy(
             "Cluster Status",
-            `The SLURM queue, disk usage and blob evictions on MIT Engaging, from the snapshots the runner records to <a href="${GLOBAL_LOGS_REPO_URL}" target="_blank" rel="noopener">dandi-compute-global-logs</a>.`
+            `The SLURM queue, disk usage, checksum coverage and blob evictions on MIT Engaging, from the snapshots the runner records to <a href="${GLOBAL_LOGS_REPO_URL}" target="_blank" rel="noopener">dandi-compute-global-logs</a>.`
         );
         // Nothing else to load: the monitors are the page.
         document.getElementById("runs").innerHTML = renderStatusPage();
@@ -10657,6 +10857,7 @@ async function init() {
         initQueuePriorities();
         initQueueHistory({ container: document.getElementById("status-history") });
         initDiskMonitor({ container: document.getElementById("status-disk") });
+        initChecksumCoverage({ container: document.getElementById("status-checksums") });
         initEvictions({ container: document.getElementById("status-evictions") });
         return;
     }
@@ -10740,6 +10941,10 @@ if (typeof module !== "undefined" && module.exports) {
         renderBlobHeads,
         fetchEvictions,
         initEvictions,
+        fetchChecksumCoverage,
+        initChecksumCoverage,
+        renderChecksumCoverage,
+        checksumPercent,
         parseTsvRecords,
         renderEvictions,
         summarizeEvictions,
