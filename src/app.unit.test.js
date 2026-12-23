@@ -2638,22 +2638,28 @@ describe("fetchVisualizationData", () => {
         expect(result).toBeNull();
     });
 
-    it("keeps the quality control plots of each probe in their own group", async () => {
-        const runPath = "derivatives/dandiset-000001/sub-A/pipeline-test/version-v1/params-abc_attempt-1";
-        const result = await fetchVisualizationData({
-            path: runPath,
-            outputPaths: {
-                [`${runPath}/derivatives/visualization/quality_control/ProbeA/drift_map.png`]: "aaaaaa111111",
-                [`${runPath}/derivatives/visualization/quality_control/ProbeB/drift_map.png`]: "bbbbbb222222",
-                [`${runPath}/derivatives/visualization/quality_control/ProbeB/traces_raw.pdf`]: "cccccc333333",
-            },
-        });
+    it.each([["derivatives/visualization/quality_control"], ["derivatives/quality_control"]])(
+        "keeps the quality control plots of each probe under %s in their own group",
+        async (directory) => {
+            const runPath = "derivatives/dandiset-000001/sub-A/pipeline-test/version-v1/params-abc_attempt-1";
+            const result = await fetchVisualizationData({
+                path: runPath,
+                outputPaths: {
+                    [`${runPath}/${directory}/ProbeA/drift_map.png`]: "aaaaaa111111",
+                    [`${runPath}/${directory}/ProbeB/drift_map.png`]: "bbbbbb222222",
+                    [`${runPath}/${directory}/ProbeB/traces_raw.pdf`]: "cccccc333333",
+                },
+            });
 
-        expect(result.map((recording) => recording.name)).toEqual(["quality_control/ProbeA", "quality_control/ProbeB"]);
-        expect(result[0].images.map((image) => image.name)).toEqual(["drift_map.png"]);
-        expect(result[0].images[0].url).toContain("aaaaaa111111");
-        expect(result[1].images[0].url).toContain("bbbbbb222222");
-    });
+            expect(result.map((recording) => recording.name)).toEqual([
+                "quality_control/ProbeA",
+                "quality_control/ProbeB",
+            ]);
+            expect(result[0].images.map((image) => image.name)).toEqual(["drift_map.png"]);
+            expect(result[0].images[0].url).toContain("aaaaaa111111");
+            expect(result[1].images[0].url).toContain("bbbbbb222222");
+        }
+    );
 
     it("returns null on network error", async () => {
         const result = await fetchVisualizationData({
@@ -4669,12 +4675,16 @@ describe("progressive hydration helpers", () => {
         expect(buildInitialRun(failed).statusProvisional).toBe(false);
     });
 
-    it("detects quality_control.json availability from output_paths", () => {
+    it.each([
+        ["derivatives/quality_control.json"],
+        ["derivatives/visualization/quality_control.json"],
+        ["visualization/quality_control.json"],
+    ])("detects %s from output_paths", (qcPath) => {
         const [probe] = parseQueueEntries([BASE_ENTRY]);
         const withQc = parseQueueEntries([
             {
                 ...BASE_ENTRY,
-                output_paths: { [`${probe.path}/derivatives/visualization/quality_control.json`]: "abcdef123" },
+                output_paths: { [`${probe.path}/${qcPath}`]: "abcdef123" },
             },
         ])[0];
         const withoutQc = parseQueueEntries([

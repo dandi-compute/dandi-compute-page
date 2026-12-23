@@ -27,6 +27,7 @@
 
 ### 🐛 Bug Fix
 
+- Fixed quality control plots and cards missing for jobs that keep them directly under `derivatives/`, where capsules now write them, instead of under `derivatives/visualization/`. ([#244](https://github.com/dandi-compute/dandi-compute-page/pull/244))
 - Fixed squeue snapshots failing to parse when a pending reason contains spaces, such as `(ReqNodeNotAvail, Reserved for maintenance)`. ([#241](https://github.com/dandi-compute/dandi-compute-page/pull/241))
 - Matched the squeue monitor's always-on submitter job by its new `dc-man` name so the dashboard keeps hiding it and keeps the pending-runner highlight after DANDI Compute's SLURM jobs are renamed to a `dc-` prefix. The former `DANDI-Compute-Submitter` name is still matched so the monitor stays correct while old-named jobs drain. ([#239](https://github.com/dandi-compute/dandi-compute-page/pull/239))
 - Grouped visualization plots by their full folder, so each probe's quality control plots stay apart and each QC card shows its own probe's plot. QC plots now also stay in the Visualizations gallery, which no longer empties and vanishes once a run's QC loads. ([#229](https://github.com/dandi-compute/dandi-compute-page/pull/229))
