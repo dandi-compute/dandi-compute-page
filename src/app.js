@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.15.0";
+const APP_VERSION = "1.15.1";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -2291,20 +2291,26 @@ async function fetchDatasetDescription(run) {
 
 // Build the visualization recording groups for a run from its S3 blob map.
 // PNGs live under "{run.path}/derivatives/visualization/..." (or the legacy
-// "{run.path}/visualization/..."). Images are grouped under the full path of
-// their subdirectory, so the per-probe "quality_control/<probe>/" folders, whose
-// plots share file names, stay apart. Images directly under visualization/ are
-// grouped under a synthetic "summary" recording. Sourced entirely from the
-// per-entry output_paths map — no directory listing required.
+// "{run.path}/visualization/..."), and newer capsules keep the quality control
+// ones in "{run.path}/derivatives/quality_control/...". Images are grouped
+// under the full path of their subdirectory, so the per-probe
+// "quality_control/<probe>/" folders, whose plots share file names, stay apart.
+// Images directly under visualization/ are grouped under a synthetic "summary"
+// recording. Sourced entirely from the per-entry output_paths map — no
+// directory listing required.
 function fetchVisualizationData(run) {
     const outputPaths = run?.outputPaths;
     if (!outputPaths) return null;
-    const prefixes = [`${run.path}/derivatives/visualization/`, `${run.path}/visualization/`];
+    const derivativesPrefix = `${run.path}/derivatives/`;
+    const prefixes = [`${derivativesPrefix}visualization/`, `${run.path}/visualization/`];
 
     const groups = new Map();
     for (const [repoPath, blobId] of Object.entries(outputPaths)) {
         if (!/\.png$/i.test(repoPath)) continue;
-        const prefix = prefixes.find((p) => repoPath.startsWith(p));
+        // The QC group keeps its "quality_control/" part, which metric references include.
+        const prefix = repoPath.startsWith(`${derivativesPrefix}quality_control/`)
+            ? derivativesPrefix
+            : prefixes.find((p) => repoPath.startsWith(p));
         if (!prefix) continue;
         const relative = repoPath.slice(prefix.length); // e.g. "rec1/drift_map.png" or "psd.png"
         const slashIndex = relative.lastIndexOf("/");
@@ -2330,12 +2336,21 @@ function fetchVisualizationData(run) {
     return recordings.length > 0 ? recordings : null;
 }
 
-// Fetch and parse a JSON artifact that lives alongside the visualization images
-// under "{run.path}/derivatives/visualization/<name>" (or the legacy
-// "{run.path}/visualization/<name>"), resolving its blob from the S3 map.
+// Where a run may keep a JSON artifact: alongside the visualization images, in
+// the legacy top-level folder, or directly under derivatives/ as newer capsules
+// do for quality_control.json.
+function vizArtifactPaths(run, fileName) {
+    return [
+        `${run.path}/derivatives/${fileName}`,
+        `${run.path}/derivatives/visualization/${fileName}`,
+        `${run.path}/visualization/${fileName}`,
+    ];
+}
+
+// Fetch and parse a JSON artifact, resolving its blob from the S3 map.
 async function fetchVizArtifactJson(run, fileName) {
     if (!run?.outputPaths) return null;
-    const candidates = [`${run.path}/derivatives/visualization/${fileName}`, `${run.path}/visualization/${fileName}`];
+    const candidates = vizArtifactPaths(run, fileName);
     for (const repoPath of candidates) {
         const url = resolveBlobUrl(run, repoPath);
         if (!url) continue;
@@ -9485,13 +9500,10 @@ async function hydrateRunQc(run) {
 }
 
 // Whether the run has a quality_control.json artifact to fetch (sync check
-// against the output_paths map — mirrors fetchVizArtifactJson's candidates).
+// against the output_paths map).
 function runHasQualityControl(run) {
     if (!run?.hasOutput || !run?.outputPaths) return false;
-    return (
-        `${run.path}/derivatives/visualization/quality_control.json` in run.outputPaths ||
-        `${run.path}/visualization/quality_control.json` in run.outputPaths
-    );
+    return vizArtifactPaths(run, "quality_control.json").some((path) => path in run.outputPaths);
 }
 
 // Move a run's pending tasks to the front of the hydration queue, preserving
