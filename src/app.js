@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.15.1";
+const APP_VERSION = "1.16.0";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -77,8 +77,12 @@ let _viewMode = null;
 
 /* Module-level layout mode ("flat" | "tree"), toggled by the layout bar */
 let _layoutMode = "flat";
-/* Module-level sort mode ("attempt" | "created_at" | "dandiset_id"), toggled by the layout bar */
-let _sortMode = "attempt";
+/* The sort modes the layout bar offers, each with its label there */
+const SORT_MODE_LABELS = { created_at: "Created", dandiset_id: "Dandiset ID" };
+const SORT_MODES = Object.keys(SORT_MODE_LABELS);
+const DEFAULT_SORT_MODE = "created_at";
+/* Module-level sort mode (one of SORT_MODES), toggled by the layout bar */
+let _sortMode = DEFAULT_SORT_MODE;
 /* Module-level sort direction ("desc" | "asc"), toggled by the layout bar */
 let _sortDirection = "desc";
 /* Cached filtered runs for re-rendering on layout toggle */
@@ -144,13 +148,13 @@ function parseLayoutMode() {
     return localStorage.getItem("layoutMode") === "tree" ? "tree" : "flat";
 }
 
+// A value that is not a sort mode, such as the removed "attempt" in an old link
+// or stored preference, is skipped.
 function parseSortMode() {
     const sort = new URLSearchParams(window.location.search).get("sort");
-    if (sort === "attempt" || sort === "created_at" || sort === "dandiset_id") return sort;
+    if (SORT_MODES.includes(sort)) return sort;
     const storedSortMode = localStorage.getItem("sortMode");
-    if (storedSortMode === "attempt" || storedSortMode === "created_at" || storedSortMode === "dandiset_id")
-        return storedSortMode;
-    return "attempt";
+    return SORT_MODES.includes(storedSortMode) ? storedSortMode : DEFAULT_SORT_MODE;
 }
 
 function parseSortDirection() {
@@ -168,7 +172,7 @@ function updateLayoutModeUrl(mode) {
 }
 
 function updateSortModeUrl(mode) {
-    if (mode !== "attempt" && mode !== "created_at" && mode !== "dandiset_id") return;
+    if (!SORT_MODES.includes(mode)) return;
     const params = new URLSearchParams(window.location.search);
     params.set("sort", mode);
     const qs = params.toString();
@@ -2610,8 +2614,6 @@ function sortRuns(runs, sortMode = _sortMode, sortDirection = _sortDirection) {
             const dandisetCompare = String(a.dandisetId ?? "").localeCompare(String(b.dandisetId ?? ""));
             if (dandisetCompare !== 0) return sortDirection === "asc" ? dandisetCompare : -dandisetCompare;
         }
-        const attemptCompare = (b.attempt ?? 0) - (a.attempt ?? 0);
-        if (attemptCompare !== 0) return sortDirection === "asc" ? -attemptCompare : attemptCompare;
         const pathCompare = String(a.path ?? "").localeCompare(String(b.path ?? ""));
         return sortDirection === "asc" ? pathCompare : -pathCompare;
     });
@@ -8223,6 +8225,9 @@ function initFlatShowMore() {
 function renderLayoutBar() {
     const isFlat = _layoutMode === "flat";
     const isAscending = _sortDirection === "asc";
+    const sortOptionsHtml = SORT_MODES.map(
+        (mode) => `<option value="${mode}"${_sortMode === mode ? " selected" : ""}>${SORT_MODE_LABELS[mode]}</option>`
+    ).join("");
     return `<div class="layout-bar">
     <div class="layout-bar-group">
         <span class="layout-bar-label">View:</span>
@@ -8232,11 +8237,7 @@ function renderLayoutBar() {
     <div class="layout-bar-group layout-bar-group-sort">
         <label class="layout-sort-wrap">
             <span class="layout-bar-label">Sort by:</span>
-            <select class="layout-sort-select" data-sort-mode aria-label="Sort runs">
-                <option value="attempt"${_sortMode === "attempt" ? " selected" : ""}>Attempt</option>
-                <option value="created_at"${_sortMode === "created_at" ? " selected" : ""}>Created</option>
-                <option value="dandiset_id"${_sortMode === "dandiset_id" ? " selected" : ""}>Dandiset ID</option>
-            </select>
+            <select class="layout-sort-select" data-sort-mode aria-label="Sort runs">${sortOptionsHtml}</select>
         </label>
         <button
             class="layout-btn layout-sort-direction-btn"
