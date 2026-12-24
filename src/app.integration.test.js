@@ -751,6 +751,23 @@ describe("progressive queue loading", () => {
         expect(document.querySelector("[data-sort-mode]").value).toBe("created_at");
     });
 
+    it("lists the Dandiset with the newest job first in the tree by default", async () => {
+        window.history.replaceState(null, "", "/?view=dashboard&layout=tree");
+        seedQueueState([
+            makeEntry({ dandiset_id: "000111", subject: "a", created_at: "2026-10-05T00:00:00-04:00" }),
+            makeEntry({ dandiset_id: "000111", subject: "b", created_at: "2026-10-01T00:00:00-04:00" }),
+            makeEntry({ dandiset_id: "000222", subject: "a", created_at: "2026-10-03T00:00:00-04:00" }),
+        ]);
+        installFetch(new Map());
+
+        await loadQueueData();
+
+        const groupKeys = [...document.querySelectorAll("#runs details.dandiset-group")].map(
+            (group) => group.dataset.groupKey
+        );
+        expect(groupKeys).toEqual(["d:000111", "d:000222"]);
+    });
+
     describe("settling capsules by each step's last attempt", () => {
         const TRACE_HEADER = "task_id\tname\tstatus\texit\tsubmit\tduration";
         const TRACE_RESUMED = [
