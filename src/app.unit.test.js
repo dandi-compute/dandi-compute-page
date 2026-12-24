@@ -3988,13 +3988,6 @@ describe("modal keyboard shortcuts", () => {
         expect(window.getSelection().rangeCount).toBe(0);
     });
 
-    it("leaves Ctrl+A to a field inside the modal", () => {
-        openHtmlModal("Details", '<input class="modal-field" value="typed" /><p>Other content</p>');
-        const evt = press(CTRL_A, document.querySelector(".modal-field"));
-        expect(evt.defaultPrevented).toBe(false);
-        expect(window.getSelection().toString()).toBe("");
-    });
-
     it("selects the modal's content, and takes focus from a field left focused behind it", () => {
         openLog();
         const searchInput = document.querySelector(".run-search-input");

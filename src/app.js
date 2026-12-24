@@ -8368,21 +8368,21 @@ function makeImageViewerObjectUrl(url, label) {
 // Cyrillic one, is matched by the key's position instead.
 function isSelectAllShortcut(evt) {
     if (!(evt.ctrlKey || evt.metaKey) || evt.altKey || evt.shiftKey) return false;
-    const key = String(evt.key).toLowerCase();
-    return key === "a" || (!/^[a-z]$/.test(key) && evt.code === "KeyA");
+    const key = evt.key.toLowerCase();
+    const isLatinLetter = /^[a-z]$/.test(key);
+    const isSelectAll = key === "a" || (!isLatinLetter && evt.code === "KeyA");
+    return isSelectAll;
 }
 
 // Selects the open modal's content in place of the whole page behind it. A
-// field inside the modal keeps its own "select all". One left focused behind
-// the modal loses focus, so that copying takes the modal's selection.
+// field left focused behind the modal loses focus, so that copying takes the
+// modal's selection.
 function selectModalContent(evt) {
-    const overlay = document.getElementById("log-modal");
     const field =
         evt.target instanceof Element ? evt.target.closest("input, textarea, select, [contenteditable]") : null;
-    if (field && overlay.contains(field)) return;
     evt.preventDefault();
     field?.blur();
-    window.getSelection()?.selectAllChildren(document.getElementById("log-modal-body"));
+    window.getSelection().selectAllChildren(document.getElementById("log-modal-body"));
 }
 
 function initModal() {
