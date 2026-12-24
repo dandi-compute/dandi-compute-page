@@ -231,9 +231,26 @@ describe("app unit behavior", () => {
     });
 
     it("parses sort mode from URL query when present", () => {
-        localStorage.setItem("sortMode", "attempt");
+        localStorage.setItem("sortMode", "dandiset_id");
         window.history.replaceState(null, "", "/?sort=created_at");
         expect(parseSortMode()).toBe("created_at");
+    });
+
+    it("defaults to sorting by creation time, newest first", () => {
+        window.history.replaceState(null, "", "/");
+        expect(parseSortMode()).toBe("created_at");
+        expect(parseSortDirection()).toBe("desc");
+    });
+
+    it.each([
+        ["the removed attempt mode in the URL", "/?sort=attempt", null, "created_at"],
+        ["the removed attempt mode in storage", "/", "attempt", "created_at"],
+        ["an unknown mode in the URL", "/?sort=nonsense", null, "created_at"],
+        ["the removed attempt mode in the URL over a stored mode", "/?sort=attempt", "dandiset_id", "dandiset_id"],
+    ])("skips %s", (_label, url, storedSortMode, expected) => {
+        if (storedSortMode) localStorage.setItem("sortMode", storedSortMode);
+        window.history.replaceState(null, "", url);
+        expect(parseSortMode()).toBe(expected);
     });
 
     it("falls back to localStorage sort mode when URL query is absent", () => {
@@ -3005,7 +3022,11 @@ describe("job card tags", () => {
     });
 
     it("links a tag to the current search with its pipeline term toggled", () => {
-        window.history.replaceState(null, "", "/?view=dashboard&layout=flat&sort=attempt&sortDir=desc&status=failed");
+        window.history.replaceState(
+            null,
+            "",
+            "/?view=dashboard&layout=flat&sort=created_at&sortDir=desc&status=failed"
+        );
         const inactive = document.createElement("div");
         inactive.innerHTML = renderRunTags(run);
         const href = inactive.querySelector(".run-tag").getAttribute("href");
@@ -3062,42 +3083,25 @@ describe("renderFlatList", () => {
         expect(html).toContain('class="flat-list"');
     });
 
-    it("sorts runs by created_at when requested", () => {
-        const newerRun = {
-            ...baseRun,
-            path: `${baseRun.path}-newer`,
-            createdAt: "2026-05-20T09:15:00Z",
-            runDate: "2026-05-20T09:15:00Z",
-            subject: "B",
-        };
-        const olderRun = {
-            ...baseRun,
-            path: `${baseRun.path}-older`,
-            createdAt: "2026-05-19T09:15:00Z",
-            runDate: "2026-05-19T09:15:00Z",
-            subject: "A",
-        };
+    it.each([
+        ["desc", ["B", "A"]],
+        ["asc", ["A", "B"]],
+    ])("orders runs by creation time in the %s direction", (sortDirection, expectedSubjects) => {
+        const newerRun = { ...baseRun, path: `${baseRun.path}-newer`, createdAt: "2026-05-20T09:15:00Z", subject: "B" };
+        const olderRun = { ...baseRun, path: `${baseRun.path}-older`, createdAt: "2026-05-19T09:15:00Z", subject: "A" };
 
-        const sortedRuns = sortRuns([olderRun, newerRun], "created_at");
-        expect(sortedRuns.map((run) => run.subject)).toEqual(["B", "A"]);
+        const sortedRuns = sortRuns([olderRun, newerRun], "created_at", sortDirection);
+        expect(sortedRuns.map((run) => run.subject)).toEqual(expectedSubjects);
     });
 
-    it("reverses run ordering when ascending sort is requested", () => {
-        const secondAttempt = {
-            ...baseRun,
-            path: `${baseRun.path}-attempt-2`,
-            attempt: 2,
-            subject: "B",
-        };
-        const firstAttempt = {
-            ...baseRun,
-            path: `${baseRun.path}-attempt-1`,
-            attempt: 1,
-            subject: "A",
-        };
+    it("orders runs created at the same time by path, whatever their attempt numbers", () => {
+        const createdAt = "2026-05-20T09:15:00Z";
+        const firstPath = { ...baseRun, path: `${baseRun.path}-a`, createdAt, attempt: 1, subject: "A" };
+        const secondPath = { ...baseRun, path: `${baseRun.path}-b`, createdAt, attempt: 2, subject: "B" };
+        const thirdPath = { ...baseRun, path: `${baseRun.path}-c`, createdAt, attempt: 1, subject: "C" };
 
-        const sortedRuns = sortRuns([secondAttempt, firstAttempt], "attempt", "asc");
-        expect(sortedRuns.map((run) => run.subject)).toEqual(["A", "B"]);
+        const sortedRuns = sortRuns([secondPath, thirdPath, firstPath], "created_at", "asc");
+        expect(sortedRuns.map((run) => run.subject)).toEqual(["A", "B", "C"]);
     });
 
     it("sorts runs by dandiset ID when requested", () => {
@@ -3471,7 +3475,7 @@ describe("renderDandisets", () => {
         expect(html.indexOf("Dandiset&nbsp;000233")).toBeLessThan(html.indexOf("Dandiset&nbsp;001697"));
 
         const resetSelect = document.querySelector("[data-sort-mode]");
-        resetSelect.value = "attempt";
+        resetSelect.value = "created_at";
         resetSelect.dispatchEvent(new Event("change", { bubbles: true }));
         document.querySelector("[data-sort-direction]").click();
     });
@@ -4338,6 +4342,15 @@ describe("initLayoutToggle", () => {
         expect(params.get("view")).toBe("tests");
         expect(params.get("dandiset")).toBe("001697");
         expect(localStorage.getItem("sortDirection")).toBe("asc");
+    });
+
+    it("offers sorting by creation time and by Dandiset ID only", () => {
+        initLayoutToggle();
+        const options = [...document.querySelectorAll("[data-sort-mode] option")];
+        expect(options.map((option) => [option.value, option.textContent])).toEqual([
+            ["created_at", "Created"],
+            ["dandiset_id", "Dandiset ID"],
+        ]);
     });
 
     it("renders a refresh button in the layout bar", () => {

@@ -4,6 +4,7 @@
 
 ### 🚀 Enhancement
 
+- Removed the Attempt sort option, which ordered nothing since jobs stopped carrying attempt numbers, and listed the newest jobs first by default. ([#245](https://github.com/dandi-compute/dandi-compute-page/pull/245))
 - Added a Checksum Coverage section to the Status page. It shows how much of the S3 backup's blob mirror has a checksum verified in the last 90 days, in total and per blob head, with what is left never read or overdue and the heads with no recent run, so the dc-Verify-Checksums tasks in the live queue can be read against it. ([#242](https://github.com/dandi-compute/dandi-compute-page/pull/242))
 - Listed the cluster's reservations, such as upcoming maintenance, in the Status page's scheduling panel when the squeue snapshot records them. ([#241](https://github.com/dandi-compute/dandi-compute-page/pull/241))
 - Added a Blob Evictions section to the Status page. It shows each partition's blobs planned for eviction, never copied and already evicted, the next blobs to evict by score, and the latest evictions, from the S3 backup's `evictions` branch of the global logs. ([#240](https://github.com/dandi-compute/dandi-compute-page/pull/240))

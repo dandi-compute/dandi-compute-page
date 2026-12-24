@@ -258,7 +258,7 @@ describe("app integration behavior", () => {
         window.history.replaceState(
             null,
             "",
-            "/?layout=flat&sort=attempt&sortDir=desc&dandiset=001697&failureStep=pre-processing"
+            "/?layout=flat&sort=created_at&sortDir=desc&dandiset=001697&failureStep=pre-processing"
         );
         renderSummary([
             { status: "success", assetSizeBytes: 100 },
@@ -267,10 +267,10 @@ describe("app integration behavior", () => {
 
         const summaryHtml = document.getElementById("summary").innerHTML;
         expect(summaryHtml).toContain(
-            'class="stat-item stat-success" href="?layout=flat&amp;sort=attempt&amp;sortDir=desc&amp;dandiset=001697&amp;status=success"'
+            'class="stat-item stat-success" href="?layout=flat&amp;sort=created_at&amp;sortDir=desc&amp;dandiset=001697&amp;status=success"'
         );
         expect(summaryHtml).toContain(
-            'class="stat-item stat-failed" href="?layout=flat&amp;sort=attempt&amp;sortDir=desc&amp;dandiset=001697&amp;failureStep=pre-processing&amp;status=failed"'
+            'class="stat-item stat-failed" href="?layout=flat&amp;sort=created_at&amp;sortDir=desc&amp;dandiset=001697&amp;failureStep=pre-processing&amp;status=failed"'
         );
     });
 
@@ -725,6 +725,47 @@ describe("progressive queue loading", () => {
         expect(card.dataset.runKey).toBeTruthy();
         expect(document.getElementById("runs").style.display).toBe("");
         expect(document.getElementById("summary").innerHTML).toContain("Total Runs");
+    });
+
+    it.each([
+        ["by default", "/?view=dashboard"],
+        ["for a link that names the removed attempt sort", "/?view=dashboard&sort=attempt"],
+    ])("lists the newest job first %s", async (_label, url) => {
+        window.history.replaceState(null, "", url);
+        seedQueueState([
+            makeEntry({ subject: "older", created_at: "2026-10-01T00:00:00-04:00" }),
+            makeEntry({ subject: "newest", created_at: "2026-10-03T00:00:00-04:00" }),
+            makeEntry({ subject: "middle", created_at: "2026-10-02T00:00:00-04:00" }),
+        ]);
+        installFetch(new Map());
+
+        await loadQueueData();
+
+        const subjects = [...document.querySelectorAll("#runs .run-entry")].map(
+            (card) => /sub-([a-z]+)/.exec(card.dataset.runKey)[1]
+        );
+        expect(subjects).toEqual(["newest", "middle", "older"]);
+        const params = new URLSearchParams(window.location.search);
+        expect(params.get("sort")).toBe("created_at");
+        expect(params.get("sortDir")).toBe("desc");
+        expect(document.querySelector("[data-sort-mode]").value).toBe("created_at");
+    });
+
+    it("lists the Dandiset with the newest job first in the tree by default", async () => {
+        window.history.replaceState(null, "", "/?view=dashboard&layout=tree");
+        seedQueueState([
+            makeEntry({ dandiset_id: "000111", subject: "a", created_at: "2026-10-05T00:00:00-04:00" }),
+            makeEntry({ dandiset_id: "000111", subject: "b", created_at: "2026-10-01T00:00:00-04:00" }),
+            makeEntry({ dandiset_id: "000222", subject: "a", created_at: "2026-10-03T00:00:00-04:00" }),
+        ]);
+        installFetch(new Map());
+
+        await loadQueueData();
+
+        const groupKeys = [...document.querySelectorAll("#runs details.dandiset-group")].map(
+            (group) => group.dataset.groupKey
+        );
+        expect(groupKeys).toEqual(["d:000111", "d:000222"]);
     });
 
     describe("settling capsules by each step's last attempt", () => {
