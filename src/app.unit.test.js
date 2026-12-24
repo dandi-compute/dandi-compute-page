@@ -3913,24 +3913,119 @@ describe("diff page helpers", () => {
     });
 });
 
+const LOG_MODAL_HTML = `
+    <div id="log-modal" class="log-modal-overlay" hidden>
+        <div class="log-modal-box" role="dialog" aria-modal="true" aria-labelledby="log-modal-title">
+            <div class="log-modal-header">
+                <span id="log-modal-title" class="log-modal-title"></span>
+                <div class="log-modal-actions">
+                    <a id="log-modal-external" href="#" class="log-modal-btn-external" target="_blank" rel="noopener"
+                        >↗ Open</a
+                    >
+                    <button id="log-modal-close" class="log-modal-btn-close" aria-label="Close">✕</button>
+                </div>
+            </div>
+            <div id="log-modal-body" class="log-modal-body"></div>
+        </div>
+    </div>
+`;
+
+describe("modal keyboard shortcuts", () => {
+    const LOG_TEXT = "first log line\nsecond log line";
+    const CTRL_A = { key: "a", code: "KeyA", ctrlKey: true };
+
+    function press(init, target = document.body) {
+        const evt = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+        target.dispatchEvent(evt);
+        return evt;
+    }
+
+    function openLog() {
+        openHtmlModal("nextflow.log", '<pre class="log-modal-text"></pre>');
+        document.querySelector(".log-modal-text").textContent = LOG_TEXT;
+    }
+
+    beforeEach(() => {
+        document.body.innerHTML = `
+            <h1>Page behind the modal</h1>
+            <input class="run-search-input" value="status:failed" />
+            <div id="runs"></div>
+            ${LOG_MODAL_HTML}
+        `;
+        window.getSelection().removeAllRanges();
+        initModal();
+    });
+
+    it.each([
+        ["Ctrl+A", CTRL_A],
+        ["Cmd+A", { key: "a", code: "KeyA", metaKey: true }],
+        ["Ctrl+A with Caps Lock on", { key: "A", code: "KeyA", ctrlKey: true }],
+        ["Ctrl+A on a Cyrillic layout", { key: "ф", code: "KeyA", ctrlKey: true }],
+        ["Ctrl+A on an AZERTY layout", { key: "a", code: "KeyQ", ctrlKey: true }],
+    ])("selects only the open modal's content on %s", (_label, init) => {
+        openLog();
+        const evt = press(init);
+        expect(evt.defaultPrevented).toBe(true);
+        expect(window.getSelection().toString()).toBe(LOG_TEXT);
+    });
+
+    it.each([
+        ["a plain A", { key: "a", code: "KeyA" }],
+        ["Ctrl+Shift+A", { ...CTRL_A, shiftKey: true }],
+        ["AltGr+A", { ...CTRL_A, altKey: true }],
+        ["Ctrl+Q on an AZERTY layout", { key: "q", code: "KeyA", ctrlKey: true }],
+        ["Ctrl+C", { key: "c", code: "KeyC", ctrlKey: true }],
+    ])("leaves %s to the browser", (_label, init) => {
+        openLog();
+        const evt = press(init);
+        expect(evt.defaultPrevented).toBe(false);
+        expect(window.getSelection().toString()).toBe("");
+    });
+
+    it("leaves Ctrl+A to the browser while no modal is open", () => {
+        const evt = press(CTRL_A);
+        expect(evt.defaultPrevented).toBe(false);
+        expect(window.getSelection().rangeCount).toBe(0);
+    });
+
+    it("leaves Ctrl+A to a field inside the modal", () => {
+        openHtmlModal("Details", '<input class="modal-field" value="typed" /><p>Other content</p>');
+        const evt = press(CTRL_A, document.querySelector(".modal-field"));
+        expect(evt.defaultPrevented).toBe(false);
+        expect(window.getSelection().toString()).toBe("");
+    });
+
+    it("selects the modal's content, and takes focus from a field left focused behind it", () => {
+        openLog();
+        const searchInput = document.querySelector(".run-search-input");
+        searchInput.focus();
+        const evt = press(CTRL_A, searchInput);
+        expect(evt.defaultPrevented).toBe(true);
+        expect(window.getSelection().toString()).toBe(LOG_TEXT);
+        expect(document.activeElement).not.toBe(searchInput);
+    });
+
+    it("selects the rows of a log shown as a table", () => {
+        openHtmlModal("Task Trace", "<table><tr><th>name</th></tr><tr><td>preprocessing</td></tr></table>");
+        press(CTRL_A);
+        const selected = window.getSelection().toString();
+        expect(selected).toContain("name");
+        expect(selected).toContain("preprocessing");
+        expect(selected).not.toContain("Page behind the modal");
+    });
+
+    it("closes the modal on Escape", () => {
+        openLog();
+        press({ key: "Escape" });
+        expect(document.getElementById("log-modal").hidden).toBe(true);
+    });
+});
+
 describe("diff modal interactions", () => {
     beforeEach(() => {
         document.body.innerHTML = `
             <div id="runs"></div>
-            <div id="log-modal" class="log-modal-overlay" hidden>
-                <div class="log-modal-box" role="dialog" aria-modal="true" aria-labelledby="log-modal-title">
-                    <div class="log-modal-header">
-                        <span id="log-modal-title" class="log-modal-title"></span>
-                        <div class="log-modal-actions">
-                            <a id="log-modal-external" href="#" class="log-modal-btn-external" target="_blank" rel="noopener"
-                                >↗ Open</a
-                            >
-                            <button id="log-modal-close" class="log-modal-btn-close" aria-label="Close">✕</button>
-                        </div>
-                    </div>
-                    <div id="log-modal-body" class="log-modal-body"></div>
-                </div>
-            </div>
+            ${LOG_MODAL_HTML}
         `;
     });
 

@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.15.1";
+const APP_VERSION = "1.16.0";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -8364,13 +8364,36 @@ function makeImageViewerObjectUrl(url, label) {
     return makeObjectUrl([viewerHtml], "text/html");
 }
 
+// Ctrl+A, or Cmd+A on macOS. A keyboard layout with no Latin "a", such as a
+// Cyrillic one, is matched by the key's position instead.
+function isSelectAllShortcut(evt) {
+    if (!(evt.ctrlKey || evt.metaKey) || evt.altKey || evt.shiftKey) return false;
+    const key = String(evt.key).toLowerCase();
+    return key === "a" || (!/^[a-z]$/.test(key) && evt.code === "KeyA");
+}
+
+// Selects the open modal's content in place of the whole page behind it. A
+// field inside the modal keeps its own "select all". One left focused behind
+// the modal loses focus, so that copying takes the modal's selection.
+function selectModalContent(evt) {
+    const overlay = document.getElementById("log-modal");
+    const field =
+        evt.target instanceof Element ? evt.target.closest("input, textarea, select, [contenteditable]") : null;
+    if (field && overlay.contains(field)) return;
+    evt.preventDefault();
+    field?.blur();
+    window.getSelection()?.selectAllChildren(document.getElementById("log-modal-body"));
+}
+
 function initModal() {
     document.getElementById("log-modal-close").addEventListener("click", closeLogModal);
     document.getElementById("log-modal").addEventListener("click", (evt) => {
         if (evt.target === document.getElementById("log-modal")) closeLogModal();
     });
     document.addEventListener("keydown", (evt) => {
-        if (evt.key === "Escape" && !document.getElementById("log-modal").hidden) closeLogModal();
+        if (document.getElementById("log-modal").hidden) return;
+        if (evt.key === "Escape") closeLogModal();
+        else if (isSelectAllShortcut(evt)) selectModalContent(evt);
     });
 
     document.getElementById("runs").addEventListener("click", (evt) => {
