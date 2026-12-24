@@ -1,3 +1,6 @@
+const fs = require("node:fs");
+const path = require("node:path");
+
 const {
     applyFilter,
     compareVersionsDescending,
@@ -8,6 +11,7 @@ const {
     pipelineDisplayName,
     renderRunTags,
     markPendingReruns,
+    narrowUrl,
     searchTermsToParams,
     buildInitialRun,
     buildRunPath,
@@ -269,12 +273,98 @@ describe("app unit behavior", () => {
         expect(parseViewMode()).toBe(null);
     });
 
+    it.each([
+        ["a bare test parameter", "/?test", "tests"],
+        ["a test parameter with a value", "/?test=1", "tests"],
+        ["a test parameter beside another view", "/?view=dashboard&test", "tests"],
+        ["a test parameter among filters", "/?layout=flat&test=&status=failed", "tests"],
+        ["the former view=tests address", "/?view=tests", null],
+        ["a parameter that only starts with test", "/?testing=1", null],
+    ])("opens the Tests page only for a URL that carries the test parameter: %s", (_label, url, expected) => {
+        window.history.replaceState(null, "", url);
+        expect(parseViewMode()).toBe(expected);
+    });
+
+    it("reads the view of a query string other than the current URL's", () => {
+        window.history.replaceState(null, "", "/?view=dashboard");
+        expect(parseViewMode("?test&status=failed")).toBe("tests");
+        expect(parseViewMode("?view=archive")).toBe("archive");
+        expect(parseViewMode("")).toBe(null);
+    });
+
+    it("keeps the test parameter, in place of a view, in the Tests page's filter links", () => {
+        const url = narrowUrl({ status: "failed" }, "tests");
+        const params = new URLSearchParams(url.slice(1));
+        expect(params.has("test")).toBe(true);
+        expect(params.has("view")).toBe(false);
+        expect(params.get("status")).toBe("failed");
+        expect(parseViewMode(url)).toBe("tests");
+    });
+
+    it("leaves the test parameter out of other pages' filter links", () => {
+        const params = new URLSearchParams(narrowUrl({ status: "failed" }, "dashboard").slice(1));
+        expect(params.has("test")).toBe(false);
+        expect(params.get("view")).toBe("dashboard");
+    });
+
+    describe("the Testing Status nav link", () => {
+        // The shipped nav markup, so the link's address and its selector in syncTopNav can't drift apart.
+        const INDEX_HTML = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+        const testsLink = () =>
+            [...document.querySelectorAll(".site-view-toggle-link")].find(
+                (link) => link.textContent.trim() === "Testing Status"
+            );
+
+        beforeEach(() => {
+            const page = new DOMParser().parseFromString(INDEX_HTML, "text/html");
+            document.body.innerHTML = page.querySelector("nav.site-view-toggle").outerHTML;
+        });
+
+        it("is hidden in the page as served and leads to the test parameter", () => {
+            expect(testsLink().hidden).toBe(true);
+            expect(testsLink().getAttribute("href")).toBe("?test");
+        });
+
+        it.each([null, "dashboard", "compare", "params", "curation", "archive", "issues", "status"])(
+            "stays hidden on the %s view",
+            (viewMode) => {
+                syncTopNav(viewMode);
+                expect(testsLink().hidden).toBe(true);
+                expect(testsLink().classList.contains("active")).toBe(false);
+            }
+        );
+
+        it("shows, marked as the current page, on the Tests page", () => {
+            syncTopNav("tests");
+            expect(testsLink().hidden).toBe(false);
+            expect(testsLink().classList.contains("active")).toBe(true);
+            expect(testsLink().getAttribute("aria-current")).toBe("page");
+        });
+
+        it("hides again when another view is synced", () => {
+            syncTopNav("tests");
+            syncTopNav("dashboard");
+            expect(testsLink().hidden).toBe(true);
+            expect(testsLink().hasAttribute("aria-current")).toBe(false);
+        });
+
+        it("leaves every other nav link visible on every view", () => {
+            for (const viewMode of [null, "dashboard", "tests", "status"]) {
+                syncTopNav(viewMode);
+                const hiddenLabels = [...document.querySelectorAll(".site-view-toggle-link")]
+                    .filter((link) => link.hidden && link !== testsLink())
+                    .map((link) => link.textContent.trim());
+                expect(hiddenLabels).toEqual([]);
+            }
+        });
+    });
+
     it("marks only the selected top nav link as active", () => {
         document.body.innerHTML = `
             <nav>
                 <a class="site-welcome-link site-view-toggle-link" href="./"></a>
                 <a class="site-dashboard-link site-view-toggle-link" href="?view=dashboard"></a>
-                <a class="site-tests-link site-view-toggle-link" href="?view=tests"></a>
+                <a class="site-tests-link site-view-toggle-link" href="?test"></a>
                 <a class="site-diffs-link site-view-toggle-link" href="?view=compare"></a>
                 <a class="site-params-link site-view-toggle-link" href="?view=params"></a>
                 <a class="site-status-link site-view-toggle-link" href="?view=status"></a>
@@ -302,7 +392,7 @@ describe("app unit behavior", () => {
             <nav>
                 <a class="site-welcome-link site-view-toggle-link" href="./"></a>
                 <a class="site-dashboard-link site-view-toggle-link active" href="?view=dashboard" aria-current="page"></a>
-                <a class="site-tests-link site-view-toggle-link active" href="?view=tests" aria-current="page"></a>
+                <a class="site-tests-link site-view-toggle-link active" href="?test" aria-current="page"></a>
                 <a class="site-diffs-link site-view-toggle-link active" href="?view=compare" aria-current="page"></a>
                 <a class="site-params-link site-view-toggle-link active" href="?view=params" aria-current="page"></a>
             </nav>
@@ -327,7 +417,7 @@ describe("app unit behavior", () => {
             <nav>
                 <a class="site-welcome-link site-view-toggle-link" href="./"></a>
                 <a class="site-dashboard-link site-view-toggle-link" href="?view=dashboard"></a>
-                <a class="site-tests-link site-view-toggle-link" href="?view=tests"></a>
+                <a class="site-tests-link site-view-toggle-link" href="?test"></a>
             </nav>
         `;
 
@@ -347,12 +437,12 @@ describe("app unit behavior", () => {
                 <a class="site-dashboard-link site-view-toggle-link" href="?view=dashboard"></a>
                 <a class="site-diffs-link site-view-toggle-link" href="?view=compare"></a>
                 <a class="site-params-link site-view-toggle-link" href="?view=params"></a>
-                <a class="site-tests-link site-view-toggle-link" href="?view=tests"></a>
+                <a class="site-tests-link site-view-toggle-link" href="?test"></a>
             </nav>
         `;
 
         syncTopNav("tests");
-        const testsLink = document.querySelector('.site-view-toggle-link[href="?view=tests"]');
+        const testsLink = document.querySelector('.site-view-toggle-link[href="?test"]');
 
         expect(testsLink.classList.contains("active")).toBe(true);
         expect(testsLink.getAttribute("aria-current")).toBe("page");
@@ -367,7 +457,7 @@ describe("app unit behavior", () => {
             <nav>
                 <a class="site-welcome-link site-view-toggle-link" href="./"></a>
                 <a class="site-dashboard-link site-view-toggle-link" href="?view=dashboard"></a>
-                <a class="site-tests-link site-view-toggle-link" href="?view=tests"></a>
+                <a class="site-tests-link site-view-toggle-link" href="?test"></a>
                 <a class="site-archive-link site-view-toggle-link" href="?view=archive"></a>
             </nav>
         `;
@@ -4301,7 +4391,7 @@ describe("diff modal interactions", () => {
 describe("initLayoutToggle", () => {
     beforeEach(() => {
         document.body.innerHTML = '<div id="layout-bar"></div><div id="runs"></div>';
-        window.history.replaceState(null, "", "/?view=tests&dandiset=001697");
+        window.history.replaceState(null, "", "/?test&dandiset=001697");
     });
 
     it("updates URL layout query param while preserving other URL state", () => {
@@ -4311,7 +4401,7 @@ describe("initLayoutToggle", () => {
 
         const params = new URLSearchParams(window.location.search);
         expect(params.get("layout")).toBe("flat");
-        expect(params.get("view")).toBe("tests");
+        expect(params.has("test")).toBe(true);
         expect(params.get("dandiset")).toBe("001697");
         expect(localStorage.getItem("layoutMode")).toBe("flat");
     });
@@ -4324,7 +4414,7 @@ describe("initLayoutToggle", () => {
 
         const params = new URLSearchParams(window.location.search);
         expect(params.get("sort")).toBe("dandiset_id");
-        expect(params.get("view")).toBe("tests");
+        expect(params.has("test")).toBe(true);
         expect(params.get("dandiset")).toBe("001697");
         expect(localStorage.getItem("sortMode")).toBe("dandiset_id");
     });
@@ -4335,7 +4425,7 @@ describe("initLayoutToggle", () => {
 
         const params = new URLSearchParams(window.location.search);
         expect(params.get("sortDir")).toBe("asc");
-        expect(params.get("view")).toBe("tests");
+        expect(params.has("test")).toBe(true);
         expect(params.get("dandiset")).toBe("001697");
         expect(localStorage.getItem("sortDirection")).toBe("asc");
     });
