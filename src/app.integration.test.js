@@ -303,6 +303,28 @@ describe("app integration behavior", () => {
         );
     });
 
+    it("turns a job: term into the job parameter and back", () => {
+        window.history.replaceState(null, "", "/?layout=flat&sort=created_at&sortDir=asc");
+        const url = searchTextToUrl("job:job-260704f5e850-2");
+        expect(new URLSearchParams(url).get("job")).toBe("job-260704f5e850-2");
+
+        window.history.replaceState(null, "", `/${url}`);
+        expect(filterToSearchText(parseFilter())).toBe("job:job-260704f5e850-2");
+    });
+
+    it("suggests the IDs of the jobs in view for job:", () => {
+        renderFilterBanner({}, [
+            { jobId: "job-260704f5e850", status: "success" },
+            { jobId: "job-260704f5e850-2", status: "failed" },
+            { jobId: "job-26122455c583", status: "success" },
+            { jobId: null, status: "success" },
+        ]);
+
+        expect(suggest("job:")).toEqual(["job:job-260704f5e850", "job:job-260704f5e850-2", "job:job-26122455c583"]);
+        expect(suggest("job:0704")).toEqual(["job:job-260704f5e850", "job:job-260704f5e850-2"]);
+        expect(suggest("status:failed job:")).toEqual(["job:job-260704f5e850-2"]);
+    });
+
     it("shows the applied status filter as a term", () => {
         window.history.replaceState(null, "", "/?layout=flat&sort=created_at&sortDir=asc&status=failed");
         const runs = [
@@ -836,7 +858,7 @@ describe("progressive queue loading", () => {
                 "⧗ Queued": null,
             });
             const link = cards[badges.indexOf("✗ Failed")].querySelector(".run-tag-rerun").getAttribute("href");
-            expect(new URLSearchParams(link.split("?")[1]).get("q")).toBe("job-000000000001");
+            expect(new URLSearchParams(link.split("?")[1]).get("job")).toBe("job-000000000001");
         });
 
         it("still calls a capsule that has been running for over a day stalled", async () => {
@@ -949,6 +971,87 @@ describe("progressive queue loading", () => {
         expect(document.getElementById("summary").style.display).toBe("");
         expect(document.getElementById("layout-bar").style.display).toBe("");
         expect(document.querySelector("#runs .run-entry").className).toContain("status-failed");
+    });
+
+    describe("a link to one job", () => {
+        const seedTwoJobs = () => {
+            seedQueueState([
+                makeEntry({ dandiset_id: "000777", has_logs: false }),
+                makeEntry({ dandiset_id: "000888", has_logs: false }),
+            ]);
+            installFetch(new Map());
+        };
+        const load = async (search) => {
+            window.history.replaceState(null, "", `/${search}`);
+            seedTwoJobs();
+            await loadQueueData();
+            await hydrationIdle();
+        };
+        const shownJobs = () =>
+            [...document.querySelectorAll("#runs .run-job-link")].map((link) => link.textContent.split("\u00a0")[1]);
+
+        it.each(["flat", "tree"])("opens on that job in the %s layout", async (layout) => {
+            await load(`?view=dashboard&layout=${layout}&job=job-000000000001`);
+            expect(shownJobs()).toEqual(["job-000000000001"]);
+            expect(document.querySelector(".run-search-input").value).toBe("job:job-000000000001");
+            expect(document.querySelector("#summary .stat-value").textContent).toBe("1");
+        });
+
+        it("shows every job for an empty job parameter", async () => {
+            await load("?view=dashboard&layout=flat&job=");
+            expect(shownJobs()).toHaveLength(2);
+        });
+
+        it("applies in place, once, and Back returns to the list", async () => {
+            initInPageFilterNavigation();
+            await load("?layout=flat");
+            const pushState = vi.spyOn(window.history, "pushState");
+            const clickSecondJob = () => {
+                const link = [...document.querySelectorAll(".run-job-link")].find((el) =>
+                    el.textContent.endsWith("job-000000000001")
+                );
+                const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+                link.dispatchEvent(click);
+                return click;
+            };
+
+            expect(clickSecondJob().defaultPrevented).toBe(true);
+            expect(shownJobs()).toEqual(["job-000000000001"]);
+            expect(new URLSearchParams(window.location.search).get("job")).toBe("job-000000000001");
+
+            // Still a link to the job, not a toggle, and no second history entry.
+            expect(clickSecondJob().defaultPrevented).toBe(true);
+            expect(shownJobs()).toEqual(["job-000000000001"]);
+            expect(pushState).toHaveBeenCalledTimes(1);
+            pushState.mockRestore();
+
+            window.history.back();
+            await vi.waitFor(() => expect(shownJobs()).toHaveLength(2));
+            expect(new URLSearchParams(window.location.search).has("job")).toBe(false);
+            await hydrationIdle();
+        });
+
+        it("points at the archive when the dashboard doesn't have the job", async () => {
+            await load("?view=dashboard&layout=flat&job=job-999999999999&status=failed");
+            const empty = document.querySelector("#runs .runs-empty");
+            expect(empty.textContent).toMatch(/^No jobs match this search\. .*Archived Runs page\.$/);
+            const params = new URLSearchParams(empty.querySelector("a").getAttribute("href"));
+            expect(params.get("view")).toBe("archive");
+            expect(params.get("job")).toBe("job-999999999999");
+            expect(params.has("status")).toBe(false);
+        });
+
+        it.each([
+            ["on the archive itself", "?view=archive&job=job-999999999999"],
+            ["on the Tests page", "?view=tests&job=job-999999999999"],
+            ["without a job filter", "?view=dashboard&subject=nobody"],
+            ["when another term rules the job out", "?view=dashboard&job=job-000000000001&status=failed"],
+        ])("doesn't point at the archive %s", async (_label, search) => {
+            await load(search);
+            const empty = document.querySelector("#runs .runs-empty");
+            expect(empty.textContent).toBe("No jobs match this search.");
+            expect(empty.querySelector("a")).toBeNull();
+        });
     });
 
     it("drops runs out of an active status filter when hydration refutes it", async () => {
@@ -1822,8 +1925,10 @@ describe("common issues page", () => {
         const rows = [...spikes.querySelectorAll(".issue-jobs tbody tr")];
         expect(rows).toHaveLength(2);
         const links = rows.map((row) => row.querySelector(".issue-job-link").getAttribute("href"));
-        expect(links.some((href) => href.includes("view=dashboard") && href.includes("dandiset=000111"))).toBe(true);
-        expect(links.some((href) => href.includes("view=archive") && href.includes("dandiset=000333"))).toBe(true);
+        expect([...links].sort()).toEqual([
+            "?view=archive&layout=flat&job=job-000000000006",
+            "?view=dashboard&layout=flat&job=job-000000000001",
+        ]);
         expect(rows[0].querySelector(".log-link")).not.toBeNull();
         expect(document.getElementById("layout-bar").style.display).toBe("none");
 
