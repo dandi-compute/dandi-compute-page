@@ -348,15 +348,16 @@ describe("app unit behavior", () => {
             expect(testsLink().hasAttribute("aria-current")).toBe(false);
         });
 
-        it("leaves every other nav link visible on every view", () => {
-            for (const viewMode of [null, "dashboard", "tests", "status"]) {
+        it.each([null, "dashboard", "compare", "params", "curation", "tests", "archive", "issues", "status"])(
+            "leaves every other nav link visible on the %s view",
+            (viewMode) => {
                 syncTopNav(viewMode);
                 const hiddenLabels = [...document.querySelectorAll(".site-view-toggle-link")]
                     .filter((link) => link.hidden && link !== testsLink())
                     .map((link) => link.textContent.trim());
                 expect(hiddenLabels).toEqual([]);
             }
-        });
+        );
     });
 
     it("marks only the selected top nav link as active", () => {

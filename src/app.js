@@ -102,9 +102,9 @@ let _flatRenderLimit = FLAT_RENDER_CHUNK;
    the `test` parameter (see parseViewMode). */
 const ALLOWED_VIEW_MODES = new Set(["dashboard", "compare", "params", "curation", "archive", "issues", "status"]);
 const TESTS_VIEW_PARAM = "test";
-/* Views that render the shared filter banner over queue-state runs, so filter
-   links and the filter form must carry their `view` param along. */
-const QUEUE_VIEW_MODES = new Set(["dashboard", "tests", "archive", "issues"]);
+/* Queue views whose filter links and searches carry their `view` param along.
+   The Tests page is a queue view too, but carries `test` instead (see narrowUrl). */
+const QUEUE_VIEW_MODES = new Set(["dashboard", "archive", "issues"]);
 
 // The page a query string selects. Reads the current URL unless given another.
 function parseViewMode(search = window.location.search) {
@@ -9771,8 +9771,8 @@ function flushHydrationUpdates() {
 // and the params/config registries all survive, so everything dropped here
 // re-reads from disk instead of the network when needed again.
 //
-// View switches (?view=...) still navigate for real — they load a different
-// page type — as does anything cross-origin, cross-path, or targeted.
+// View switches (?view=..., ?test) still navigate for real — they load a
+// different page type — as does anything cross-origin, cross-path, or targeted.
 
 // JSON snapshot of the parseFilter() set the rendered queue reflects. Null
 // until a queue load succeeds, which keeps in-page interception off on the
@@ -10822,8 +10822,9 @@ async function init() {
     initInPageFilterNavigation();
     syncTopNav(_viewMode);
 
-    // The landing page is the default view (no `view` param). It has no queue
-    // data or registries to load, so render it and return before the queue path.
+    // The landing page is the default view (neither a known `view` nor `test`).
+    // It has no queue data or registries to load, so render it and return before
+    // the queue path.
     if (_viewMode === null) {
         setPageCopy(
             "Welcome to DANDI Compute: AIND Ephys",
