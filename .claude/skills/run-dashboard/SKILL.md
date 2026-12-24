@@ -62,6 +62,10 @@ open it in Chromium, and stub the external endpoints at the network boundary.
 ## Fixture gotchas (cost real debugging time)
 
 - The queue view is `?view=dashboard` — `view=main` silently falls back to the landing page.
+- The Tests page has no `view` value. It opens for any URL that carries a `test` parameter
+  (`?test`), which is also the only time its nav link shows. `view=tests` falls back to the
+  landing page. The page reads the main queue's tables (001697) and shows only the rows whose
+  `dandiset_id` is 001849, so the fixture needs at least one.
 - A job's `run.path` is its capsule directory, taken from the `paths.tsv` row for its
   `dataset_description.json` (the one directly inside `.../<job_id>/`). Every other
   artifact lookup is `run.path` + a relative path, so the job's other `paths.tsv` rows

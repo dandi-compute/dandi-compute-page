@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.15.1";
+const APP_VERSION = "1.16.0";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -66,7 +66,7 @@ const REGISTERED_CONFIGS_PATH = "src/dandi_compute_code/aind_ephys_pipeline/regi
 let PARAMS_REGISTRY = [];
 let CONFIG_REGISTRY = [];
 /* Dandisets used for internal testing – hidden from the main view and moved to
-   the dedicated Tests page (?view=tests). */
+   the dedicated Tests page (?test). */
 const TEST_DANDISETS = new Set(["001849"]);
 /* Per-dandiset fallback subject used when a queue entry carries a null subject */
 const DANDISET_SUBJECT_DEFAULTS = new Map([["001849", "test"]]);
@@ -97,22 +97,20 @@ let _openGroupKeys = new Set();
 const FLAT_RENDER_CHUNK = 200;
 let _flatRenderLimit = FLAT_RENDER_CHUNK;
 
-const ALLOWED_VIEW_MODES = new Set([
-    "dashboard",
-    "compare",
-    "params",
-    "curation",
-    "tests",
-    "archive",
-    "issues",
-    "status",
-]);
-/* Views that render the shared filter banner over queue-state runs, so filter
-   links and the filter form must carry their `view` param along. */
-const QUEUE_VIEW_MODES = new Set(["dashboard", "tests", "archive", "issues"]);
+/* The pages the `view` parameter selects. The Tests page is not among them:
+   it is kept out of normal navigation and opens only for a URL that carries
+   the `test` parameter (see parseViewMode). */
+const ALLOWED_VIEW_MODES = new Set(["dashboard", "compare", "params", "curation", "archive", "issues", "status"]);
+const TESTS_VIEW_PARAM = "test";
+/* Queue views whose filter links and searches carry their `view` param along.
+   The Tests page is a queue view too, but carries `test` instead (see narrowUrl). */
+const QUEUE_VIEW_MODES = new Set(["dashboard", "archive", "issues"]);
 
-function parseViewMode() {
-    const rawView = new URLSearchParams(window.location.search).get("view");
+// The page a query string selects. Reads the current URL unless given another.
+function parseViewMode(search = window.location.search) {
+    const params = new URLSearchParams(search);
+    if (params.has(TESTS_VIEW_PARAM)) return "tests";
+    const rawView = params.get("view");
     return ALLOWED_VIEW_MODES.has(rawView) ? rawView : null;
 }
 
@@ -123,15 +121,16 @@ function syncTopNav(viewMode = parseViewMode()) {
         { selector: '.site-view-toggle-link[href="?view=compare"]', mode: "compare" },
         { selector: '.site-view-toggle-link[href="?view=params"]', mode: "params" },
         { selector: '.site-view-toggle-link[href="?view=curation"]', mode: "curation" },
-        { selector: '.site-view-toggle-link[href="?view=tests"]', mode: "tests" },
+        { selector: '.site-view-toggle-link[href="?test"]', mode: "tests", hiddenUnlessActive: true },
         { selector: '.site-view-toggle-link[href="?view=archive"]', mode: "archive" },
         { selector: '.site-view-toggle-link[href="?view=issues"]', mode: "issues" },
         { selector: '.site-view-toggle-link[href="?view=status"]', mode: "status" },
     ];
-    navLinks.forEach(({ selector, mode }) => {
+    navLinks.forEach(({ selector, mode, hiddenUnlessActive = false }) => {
         const link = document.querySelector(selector);
         if (!link) return;
         const active = viewMode === mode;
+        if (hiddenUnlessActive) link.hidden = !active;
         link.classList.toggle("active", active);
         if (active) link.setAttribute("aria-current", "page");
         else link.removeAttribute("aria-current");
@@ -509,14 +508,16 @@ function applyFilter(runs, filter) {
 
 /* Build a page URL with the given filter parameters.
    When on a named dashboard page (dashboard, tests, or archive), the matching
-   view param is automatically preserved so navigation stays within that scope;
+   view param (the `test` param on the Tests page) is automatically preserved
+   so navigation stays within that scope;
    pass `view` to link into a queue view from elsewhere (e.g. the Status page). */
 function narrowUrl(params, view = _viewMode) {
     const sp = new URLSearchParams();
     sp.set("layout", parseLayoutMode());
     sp.set("sort", parseSortMode());
     sp.set("sortDir", parseSortDirection());
-    if (QUEUE_VIEW_MODES.has(view)) sp.set("view", view);
+    if (view === "tests") sp.set(TESTS_VIEW_PARAM, "");
+    else if (QUEUE_VIEW_MODES.has(view)) sp.set("view", view);
     if (params.dandiset) sp.set("dandiset", params.dandiset);
     if (params.subject) sp.set("subject", params.subject);
     if (params.session) sp.set("session", params.session);
@@ -9770,8 +9771,8 @@ function flushHydrationUpdates() {
 // and the params/config registries all survive, so everything dropped here
 // re-reads from disk instead of the network when needed again.
 //
-// View switches (?view=...) still navigate for real — they load a different
-// page type — as does anything cross-origin, cross-path, or targeted.
+// View switches (?view=..., ?test) still navigate for real — they load a
+// different page type — as does anything cross-origin, cross-path, or targeted.
 
 // JSON snapshot of the parseFilter() set the rendered queue reflects. Null
 // until a queue load succeeds, which keeps in-page interception off on the
@@ -9891,8 +9892,7 @@ function handleInPageFilterUrlChange({ live = false } = {}) {
 // page type and keep navigating for real).
 function isInPageFilterUrl(url) {
     if (url.origin !== window.location.origin || url.pathname !== window.location.pathname || url.hash) return false;
-    const rawView = new URLSearchParams(url.search).get("view");
-    return (ALLOWED_VIEW_MODES.has(rawView) ? rawView : null) === _viewMode;
+    return parseViewMode(url.search) === _viewMode;
 }
 
 function initInPageFilterNavigation() {
@@ -10822,8 +10822,9 @@ async function init() {
     initInPageFilterNavigation();
     syncTopNav(_viewMode);
 
-    // The landing page is the default view (no `view` param). It has no queue
-    // data or registries to load, so render it and return before the queue path.
+    // The landing page is the default view (neither a known `view` nor `test`).
+    // It has no queue data or registries to load, so render it and return before
+    // the queue path.
     if (_viewMode === null) {
         setPageCopy(
             "Welcome to DANDI Compute: AIND Ephys",
@@ -10975,6 +10976,7 @@ if (typeof module !== "undefined" && module.exports) {
         searchSuggestionGroups,
         searchTermsToParams,
         searchTextToUrl,
+        narrowUrl,
         blobMemoryCacheStats,
         buildInitialRun,
         markPendingReruns,
