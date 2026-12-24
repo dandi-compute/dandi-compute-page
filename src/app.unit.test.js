@@ -3083,26 +3083,6 @@ describe("renderFlatList", () => {
         expect(html).toContain('class="flat-list"');
     });
 
-    it("sorts runs by created_at when requested", () => {
-        const newerRun = {
-            ...baseRun,
-            path: `${baseRun.path}-newer`,
-            createdAt: "2026-05-20T09:15:00Z",
-            runDate: "2026-05-20T09:15:00Z",
-            subject: "B",
-        };
-        const olderRun = {
-            ...baseRun,
-            path: `${baseRun.path}-older`,
-            createdAt: "2026-05-19T09:15:00Z",
-            runDate: "2026-05-19T09:15:00Z",
-            subject: "A",
-        };
-
-        const sortedRuns = sortRuns([olderRun, newerRun], "created_at");
-        expect(sortedRuns.map((run) => run.subject)).toEqual(["B", "A"]);
-    });
-
     it.each([
         ["desc", ["B", "A"]],
         ["asc", ["A", "B"]],
