@@ -2408,6 +2408,23 @@ details[open] > .params-summary::before {
     flex-wrap: wrap;
 }
 
+.run-job-link {
+    color: inherit;
+    text-decoration: underline;
+    text-decoration-color: var(--color-text-secondary);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+}
+.run-job-link:hover {
+    color: var(--color-accent);
+    text-decoration-color: currentColor;
+}
+.run-job-link:focus-visible,
+.runs-empty-link:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+}
+
 .run-entry-derivatives-link {
     margin-left: auto;
     font-size: 0.78em;
@@ -2932,6 +2949,10 @@ a.prov-hash-link:hover {
     background: var(--color-surface);
     border: 1px dashed var(--color-border);
     border-radius: var(--radius);
+}
+
+.runs-empty-link {
+    color: var(--color-accent);
 }
 
 /* ─── Job card tags ─────────────────────────────────────────── */
