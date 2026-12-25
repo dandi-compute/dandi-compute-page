@@ -10359,18 +10359,13 @@ function formatIssueDate(value) {
 // Link to the job on the dashboard, tests, or archive page. A run without a job
 // id is narrowed to its session instead.
 function issueRunHref(run) {
-    const sp = new URLSearchParams();
     const queueView = TEST_DANDISETS.has(run.dandisetId) ? "tests" : "dashboard";
-    sp.set("view", run.source === "archive" ? "archive" : queueView);
+    const view = run.source === "archive" ? "archive" : queueView;
+    const params = run.jobId
+        ? { job: run.jobId }
+        : { dandiset: run.dandisetId, subject: run.subject, session: run.session, status: "failed" };
+    const sp = new URLSearchParams(narrowUrl(params, view));
     sp.set("layout", "flat");
-    if (run.jobId) {
-        sp.set("job", run.jobId);
-        return `?${sp.toString()}`;
-    }
-    if (run.dandisetId) sp.set("dandiset", run.dandisetId);
-    if (run.subject) sp.set("subject", run.subject);
-    if (run.session) sp.set("session", run.session);
-    sp.set("status", "failed");
     return `?${sp.toString()}`;
 }
 

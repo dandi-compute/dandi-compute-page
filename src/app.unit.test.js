@@ -6261,33 +6261,31 @@ describe("common issue summary card", () => {
     });
 
     it.each([
-        ["a main queue job", { source: "main", jobId: "job-1" }, { view: "dashboard", layout: "flat", job: "job-1" }],
+        ["a main queue job", { source: "main", jobId: "job-1" }, "dashboard", { jobId: "job-1" }],
         [
             "a job of a test Dandiset",
             { source: "main", dandisetId: "001849", jobId: "job-1" },
-            { view: "tests", layout: "flat", job: "job-1" },
+            "tests",
+            { jobId: "job-1" },
         ],
-        ["an archived job", { source: "archive", jobId: "job-1" }, { view: "archive", layout: "flat", job: "job-1" }],
+        ["an archived job", { source: "archive", jobId: "job-1" }, "archive", { jobId: "job-1" }],
         [
             "a run without a job ID, by its session",
             { source: "archive", jobId: null, attempt: 2 },
-            {
-                view: "archive",
-                layout: "flat",
-                dandiset: "000001",
-                subject: "A",
-                session: "s1",
-                status: "failed",
-            },
+            "archive",
+            { dandisetId: "000001", subject: "A", session: "s1", status: "failed" },
         ],
-    ])("links its jobs table to %s", (_label, overrides, expectedParams) => {
+    ])("links its jobs table to %s", (_label, overrides, expectedView, expectedFilter) => {
+        window.history.replaceState(null, "", "/?view=issues&layout=tree");
         const [linked] = groupIssues([
             { ...run("main", "ValueError: boom"), subject: "A", session: "s1", ...overrides },
         ]);
         const tpl = document.createElement("template");
         tpl.innerHTML = renderIssueGroup(linked, 1, 1, 1, parseFilter(""));
-        const href = tpl.content.querySelector(".issue-job-link").getAttribute("href");
-        expect(Object.fromEntries(new URLSearchParams(href))).toEqual(expectedParams);
+        window.history.replaceState(null, "", tpl.content.querySelector(".issue-job-link").getAttribute("href"));
+        expect(parseViewMode()).toBe(expectedView);
+        expect(parseLayoutMode()).toBe("flat");
+        expect(parseFilter()).toEqual({ ...parseFilter(""), ...expectedFilter });
     });
 
     it("links to the Common Issues page at one signature", () => {
