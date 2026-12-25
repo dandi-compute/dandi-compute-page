@@ -1935,10 +1935,13 @@ describe("common issues page", () => {
         );
         const rows = [...spikes.querySelectorAll(".issue-jobs tbody tr")];
         expect(rows).toHaveLength(2);
-        const links = rows.map((row) => row.querySelector(".issue-job-link").getAttribute("href"));
+        const links = rows.map((row) => {
+            const params = new URLSearchParams(row.querySelector(".issue-job-link").getAttribute("href"));
+            return ["view", "layout", "job"].map((name) => params.get(name));
+        });
         expect([...links].sort()).toEqual([
-            "?view=archive&layout=flat&job=job-000000000006",
-            "?view=dashboard&layout=flat&job=job-000000000001",
+            ["archive", "flat", "job-000000000006"],
+            ["dashboard", "flat", "job-000000000001"],
         ]);
         expect(rows[0].querySelector(".log-link")).not.toBeNull();
         expect(document.getElementById("layout-bar").style.display).toBe("none");
