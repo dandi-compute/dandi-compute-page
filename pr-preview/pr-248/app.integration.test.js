@@ -312,7 +312,7 @@ describe("app integration behavior", () => {
         expect(filterToSearchText(parseFilter())).toBe("job:job-260704f5e850-2");
     });
 
-    it("suggests the IDs of the jobs in view for job:", () => {
+    it("suggests the IDs of the jobs in view for job:, newest first", () => {
         renderFilterBanner({}, [
             { jobId: "job-260704f5e850", status: "success" },
             { jobId: "job-260704f5e850-2", status: "failed" },
@@ -320,8 +320,8 @@ describe("app integration behavior", () => {
             { jobId: null, status: "success" },
         ]);
 
-        expect(suggest("job:")).toEqual(["job:job-260704f5e850", "job:job-260704f5e850-2", "job:job-26122455c583"]);
-        expect(suggest("job:0704")).toEqual(["job:job-260704f5e850", "job:job-260704f5e850-2"]);
+        expect(suggest("job:")).toEqual(["job:job-26122455c583", "job:job-260704f5e850-2", "job:job-260704f5e850"]);
+        expect(suggest("job:0704")).toEqual(["job:job-260704f5e850-2", "job:job-260704f5e850"]);
         expect(suggest("status:failed job:")).toEqual(["job:job-260704f5e850-2"]);
     });
 
@@ -989,6 +989,14 @@ describe("progressive queue loading", () => {
         };
         const shownJobs = () =>
             [...document.querySelectorAll("#runs .run-job-link")].map((link) => link.textContent.split("\u00a0")[1]);
+        const clickSecondJob = () => {
+            const link = [...document.querySelectorAll(".run-job-link")].find((el) =>
+                el.textContent.endsWith("job-000000000001")
+            );
+            const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+            link.dispatchEvent(click);
+            return click;
+        };
 
         it.each(["flat", "tree"])("opens on that job in the %s layout", async (layout) => {
             await load(`?view=dashboard&layout=${layout}&job=job-000000000001`);
@@ -1006,14 +1014,6 @@ describe("progressive queue loading", () => {
             initInPageFilterNavigation();
             await load("?layout=flat");
             const pushState = vi.spyOn(window.history, "pushState");
-            const clickSecondJob = () => {
-                const link = [...document.querySelectorAll(".run-job-link")].find((el) =>
-                    el.textContent.endsWith("job-000000000001")
-                );
-                const click = new MouseEvent("click", { bubbles: true, cancelable: true });
-                link.dispatchEvent(click);
-                return click;
-            };
 
             expect(clickSecondJob().defaultPrevented).toBe(true);
             expect(shownJobs()).toEqual(["job-000000000001"]);
@@ -1029,6 +1029,17 @@ describe("progressive queue loading", () => {
             await vi.waitFor(() => expect(shownJobs()).toHaveLength(2));
             expect(new URLSearchParams(window.location.search).has("job")).toBe(false);
             await hydrationIdle();
+        });
+
+        it("adds no history entry for the job already shown, whatever the parameter order", async () => {
+            initInPageFilterNavigation();
+            await load("?job=job-000000000001&layout=flat");
+            const pushState = vi.spyOn(window.history, "pushState");
+
+            expect(clickSecondJob().defaultPrevented).toBe(true);
+            expect(shownJobs()).toEqual(["job-000000000001"]);
+            expect(pushState).not.toHaveBeenCalled();
+            pushState.mockRestore();
         });
 
         it("points at the archive when the dashboard doesn't have the job", async () => {
@@ -2114,6 +2125,19 @@ describe("common issues page", () => {
             });
             // The peer's card picked up the same group from the shared scan.
             expect(cardFor("b").querySelector(".run-issue .issue-count-value").textContent).toBe("2");
+        });
+
+        it("links the card's chips past the one job a page shows", async () => {
+            window.history.replaceState(null, "", "/?view=dashboard&job=job-000000000011&status=failed");
+            await loadQueueData();
+            await hydrationIdle();
+            const card = await openLogs("a");
+
+            const chips = [...card.querySelectorAll(".run-issue .issue-chip-link")];
+            const links = chips.map((chip) => new URLSearchParams(chip.getAttribute("href")));
+            expect(links.map((params) => params.get("dandiset")).filter(Boolean)).toEqual(["000111"]);
+            expect(links.map((params) => params.get("status"))).toEqual(links.map(() => "failed"));
+            expect(links.some((params) => params.has("job"))).toBe(false);
         });
 
         it("notes when no other failed job shares the error", async () => {

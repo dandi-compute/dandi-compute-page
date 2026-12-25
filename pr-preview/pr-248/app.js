@@ -806,7 +806,15 @@ const SEARCH_FILTERS = [
     },
     { key: "subject", field: "subject", param: "subject", description: "Subject", values: (run) => [run.subject] },
     { key: "session", field: "session", param: "session", description: "Session", values: (run) => [run.session] },
-    { key: "job", field: "jobId", param: "job", description: "Job ID", values: (run) => [run.jobId] },
+    {
+        key: "job",
+        field: "jobId",
+        param: "job",
+        description: "Job ID",
+        values: (run) => [run.jobId],
+        // IDs start with a date (job-YYMMDD…), so this lists the newest first.
+        order: (a, b) => FILTER_VALUE_COLLATOR.compare(b, a),
+    },
     {
         key: "pipeline",
         field: "pipeline",
@@ -983,12 +991,14 @@ function editDistance(a, b) {
     return previous[b.length];
 }
 
-// The key a mistyped one most likely meant, if any is close.
+// The key a mistyped one most likely meant, if any is close. Two edits would
+// turn many unrelated words (doi, nwb) into a three-letter key, so those get one.
 function closestSearchFilter(key, viewMode = _viewMode) {
     const ranked = searchFiltersForView(viewMode)
         .map((def) => ({ def, distance: editDistance(key, def.key) }))
+        .filter(({ def, distance }) => distance <= Math.min(2, def.key.length - 2))
         .sort((a, b) => a.distance - b.distance);
-    return ranked.length > 0 && ranked[0].distance <= 2 ? ranked[0].def : undefined;
+    return ranked[0]?.def;
 }
 
 // The narrowUrl() params a search's terms stand for, and descriptions of any
@@ -9938,9 +9948,9 @@ function initInPageFilterNavigation() {
             const url = new URL(anchor.getAttribute("href"), window.location.href);
             if (!isInPageFilterUrl(url)) return;
             evt.preventDefault();
-            // A job's link can lead to the page already shown, which adds no
-            // history entry (as in a browser), so Back still leaves the job.
-            if (url.href === window.location.href) return;
+            // A link can lead to the jobs already shown, which adds no history
+            // entry (as in a browser), so Back still leaves them.
+            if (filterStateKey(parseFilter(url.search)) === _activeFilterKey) return;
             window.history.pushState(null, "", `${url.pathname}${url.search}`);
             handleInPageFilterUrlChange();
         },
@@ -10346,11 +10356,12 @@ function formatIssueDate(value) {
     return Number.isNaN(date.getTime()) ? String(value).slice(0, 10) : date.toISOString().slice(0, 10);
 }
 
-// Link to the job on the dashboard/archive page. A run without a job id is
-// narrowed to its session instead.
+// Link to the job on the dashboard, tests, or archive page. A run without a job
+// id is narrowed to its session instead.
 function issueRunHref(run) {
     const sp = new URLSearchParams();
-    sp.set("view", run.source === "archive" ? "archive" : "dashboard");
+    const queueView = TEST_DANDISETS.has(run.dandisetId) ? "tests" : "dashboard";
+    sp.set("view", run.source === "archive" ? "archive" : queueView);
     sp.set("layout", "flat");
     if (run.jobId) {
         sp.set("job", run.jobId);
@@ -10825,7 +10836,9 @@ function renderRunIssueBody(run, groups) {
     }
     const scannedTotal = groups.reduce((sum, g) => sum + g.count, 0);
     const provisional = !scan.done;
-    const card = renderIssueGroup(group, provisional ? null : index + 1, scannedTotal, real[0].count, parseFilter(), {
+    // The group spans the whole queue, so its chips must not stay on one job.
+    const chipFilter = { ...parseFilter(), jobId: null };
+    const card = renderIssueGroup(group, provisional ? null : index + 1, scannedTotal, real[0].count, chipFilter, {
         embedded: true,
         provisional,
     });

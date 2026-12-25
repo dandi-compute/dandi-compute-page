@@ -2822,6 +2822,19 @@ describe("search terms", () => {
         ]);
     });
 
+    it.each([
+        ["jobs", "job"],
+        ["sub-ject", "subject"],
+        ["sise", "size"],
+        ["sib", "size"],
+        ["doi", null],
+        ["nwb", null],
+    ])("suggests the closest key for %s:, if any (%s)", (typed, expected) => {
+        const { problems } = searchTermsToParams(parseSearchTerms(`${typed}:x`));
+        const hint = expected ? ` Did you mean ${expected}:?` : "";
+        expect(problems).toEqual([`There is no ${typed}: filter, so it was searched as text.${hint}`]);
+    });
+
     it("reads a filter set back as search text", () => {
         expect(
             filterToSearchText({
@@ -3097,6 +3110,15 @@ describe("job links", () => {
             expect(identity.textContent.replace("\u00a0", " ")).toBe("Attempt 2");
             expect(identity.querySelector("a")).toBeNull();
         });
+    });
+
+    it("leave the job term in place in the card's tag links", () => {
+        window.history.replaceState(null, "", "/?view=dashboard&layout=flat&job=job-260704f5e850");
+        const host = document.createElement("div");
+        host.innerHTML = renderRunTags(run);
+        const params = new URLSearchParams(host.querySelector(".run-tag-pipeline").getAttribute("href"));
+        expect(params.get("pipeline")).toBe("aind-ephys");
+        expect(params.get("job")).toBe("job-260704f5e850");
     });
 });
 
@@ -6240,6 +6262,11 @@ describe("common issue summary card", () => {
 
     it.each([
         ["a main queue job", { source: "main", jobId: "job-1" }, { view: "dashboard", layout: "flat", job: "job-1" }],
+        [
+            "a job of a test Dandiset",
+            { source: "main", dandisetId: "001849", jobId: "job-1" },
+            { view: "tests", layout: "flat", job: "job-1" },
+        ],
         ["an archived job", { source: "archive", jobId: "job-1" }, { view: "archive", layout: "flat", job: "job-1" }],
         [
             "a run without a job ID, by its session",
