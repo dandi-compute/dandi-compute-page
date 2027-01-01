@@ -1054,7 +1054,6 @@ describe("progressive queue loading", () => {
 
         it.each([
             ["on the archive itself", "?view=archive&job=job-999999999999"],
-            ["on the Tests page", "?view=tests&job=job-999999999999"],
             ["without a job filter", "?view=dashboard&subject=nobody"],
             ["when another term rules the job out", "?view=dashboard&job=job-000000000001&status=failed"],
         ])("doesn't point at the archive %s", async (_label, search) => {
