@@ -4,6 +4,7 @@
 
 ### 🚀 Enhancement
 
+- Gave every log file a lasting link that names its job and file, which "Open" in a log window now leads to. It opens the log filling the window. ([#NNN](https://github.com/dandi-compute/dandi-compute-page/pull/NNN))
 - Gave partial successes, which failed but kept their spike sorting output, their own label, count and `status:partial` search. ([#252](https://github.com/dandi-compute/dandi-compute-page/pull/252))
 - Sped up sorting, filtering and refreshing the job list by building a card's sections, and their report iframes, only when they are opened. ([#249](https://github.com/dandi-compute/dandi-compute-page/pull/249))
 - Added a "Hide queued" checkbox beside the dashboard's Refresh button. It is on by default and kept in the URL as `hideQueued`. ([#245](https://github.com/dandi-compute/dandi-compute-page/pull/245))

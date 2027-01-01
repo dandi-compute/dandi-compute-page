@@ -7,7 +7,9 @@ const {
     initHydrationPromotion,
     initInPageFilterNavigation,
     filterToSearchText,
+    initModal,
     loadQueueData,
+    openLinkedLog,
     parseFilter,
     parseQueueEntries,
     renderFilterBanner,
@@ -1034,6 +1036,88 @@ describe("progressive queue loading", () => {
             expect(section("qc-stage-pre").open).toBe(true);
             expect(section("qc-stage-pre").textContent).toContain("drift");
             expect(section("viz").children).toHaveLength(1);
+        });
+    });
+
+    describe("a link to one log file", () => {
+        const MODAL_HTML = `
+            <div id="log-modal" hidden>
+                <div class="log-modal-box">
+                    <span id="log-modal-title"></span>
+                    <a id="log-modal-external">↗ Open</a>
+                    <button id="log-modal-close"></button>
+                    <div id="log-modal-body"></div>
+                </div>
+            </div>`;
+        const modal = () => document.getElementById("log-modal");
+        const openHref = () => document.getElementById("log-modal-external").getAttribute("href");
+        // initModal listens on the document, which outlives the modal of a test.
+        const listening = new AbortController();
+        afterAll(() => listening.abort());
+        const load = async (search) => {
+            document.body.insertAdjacentHTML("beforeend", MODAL_HTML);
+            const addEventListener = document.addEventListener.bind(document);
+            const spy = vi
+                .spyOn(document, "addEventListener")
+                .mockImplementation((type, listener) => addEventListener(type, listener, { signal: listening.signal }));
+            initModal();
+            spy.mockRestore();
+            initHydrationPromotion();
+            window.history.replaceState(null, "", `/${search}`);
+            const entry = makeEntry({ has_output: false });
+            const [{ path }] = parseQueueEntries([entry]);
+            const logId = newBlobId();
+            entry.output_paths = { [`${path}/logs/nextflow.log`]: logId };
+            seedQueueState([entry]);
+            installFetch(new Map([[blobUrlFor(logId), () => new Response("the log text", { status: 200 })]]));
+            await loadQueueData();
+            await hydrationIdle();
+        };
+
+        it.each(["dashboard", "archive"])("opens the log on the %s and is dropped on closing", async (view) => {
+            await load(`?view=${view}&job=job-000000000000&log=nextflow.log`);
+            openLinkedLog();
+            await vi.waitFor(() => expect(modal().textContent).toContain("the log text"));
+
+            expect(modal().hidden).toBe(false);
+            expect(modal().classList.contains("log-modal-full")).toBe(true);
+            expect(document.getElementById("log-modal-title").textContent).toBe("Nextflow Log — job-000000000000");
+
+            document.getElementById("log-modal-close").click();
+            expect(modal().hidden).toBe(true);
+            expect(modal().classList.contains("log-modal-full")).toBe(false);
+            const params = new URLSearchParams(window.location.search);
+            expect([params.has("log"), params.get("job")]).toEqual([false, "job-000000000000"]);
+        });
+
+        it("is where Open leads from a job's card", async () => {
+            await load("?view=dashboard");
+            openSection(document, "logs");
+            document.querySelector("#runs .log-link").click();
+            await vi.waitFor(() => expect(modal().textContent).toContain("the log text"));
+
+            expect(openHref()).toBe("?view=dashboard&job=job-000000000000&log=nextflow.log");
+            expect(modal().classList.contains("log-modal-full")).toBe(false);
+        });
+
+        it("says so when the job has no such file", async () => {
+            await load("?view=dashboard&job=job-000000000000&log=%3Cb%3Enope");
+            openLinkedLog();
+            expect(modal().textContent).toContain("This job has no log file named <b>nope.");
+        });
+
+        it("is kept in the hint to look for the job in the archive", async () => {
+            await load("?view=dashboard&job=job-999999999999&log=nextflow.log");
+            openLinkedLog();
+            expect(modal().hidden).toBe(true);
+            const href = document.querySelector("#runs .runs-empty-link").getAttribute("href");
+            expect(new URLSearchParams(href).get("log")).toBe("nextflow.log");
+        });
+
+        it("opens nothing for a page without one", async () => {
+            await load("?view=dashboard&job=job-000000000000");
+            openLinkedLog();
+            expect(modal().hidden).toBe(true);
         });
     });
 
