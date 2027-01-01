@@ -3036,7 +3036,7 @@ a.prov-hash-link:hover {
     background: color-mix(in srgb, var(--tag-color) 18%, var(--color-surface));
 }
 
-/* ─── Tests-page banner ─────────────────────────────────────── */
+/* ─── Scoped-page banner ────────────────────────────────────── */
 .tests-page-banner {
     display: flex;
     align-items: center;

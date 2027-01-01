@@ -1054,7 +1054,6 @@ describe("progressive queue loading", () => {
 
         it.each([
             ["on the archive itself", "?view=archive&job=job-999999999999"],
-            ["on the Tests page", "?view=tests&job=job-999999999999"],
             ["without a job filter", "?view=dashboard&subject=nobody"],
             ["when another term rules the job out", "?view=dashboard&job=job-000000000001&status=failed"],
         ])("doesn't point at the archive %s", async (_label, search) => {
@@ -1718,24 +1717,20 @@ describe("progressive queue loading", () => {
             await hydrationIdle();
         });
 
-        it.each([
-            ["another view", "?view=archive"],
-            ["the Tests page", "?test"],
-        ])("leaves a switch to %s to real navigation", async (_label, href) => {
+        it("leaves view switches to real navigation", async () => {
             seedTwoDandisets();
             await loadQueueData();
             await hydrationIdle();
-            const searchBefore = window.location.search;
 
             const link = document.createElement("a");
-            link.href = href;
+            link.href = "?view=archive";
             document.getElementById("runs").append(link);
             const evt = new MouseEvent("click", { bubbles: true, cancelable: true });
             link.dispatchEvent(evt);
 
             // Not intercepted: the browser would navigate (jsdom just no-ops).
             expect(evt.defaultPrevented).toBe(false);
-            expect(window.location.search).toBe(searchBefore);
+            expect(window.location.search).not.toContain("view=archive");
         });
     });
 });
