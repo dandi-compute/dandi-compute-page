@@ -6351,7 +6351,7 @@ describe("common issue summary card", () => {
         window.history.replaceState(null, "", tpl.content.querySelector(".issue-job-link").getAttribute("href"));
         expect(parseViewMode()).toBe(expectedView);
         expect(parseLayoutMode()).toBe("flat");
-        expect(parseFilter()).toEqual({ ...parseFilter(""), ...expectedFilter });
+        expect(parseFilter()).toEqual({ ...parseFilter(`?view=${expectedView}`), ...expectedFilter });
     });
 
     it("links to the Common Issues page at one signature", () => {

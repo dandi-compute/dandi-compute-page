@@ -105,8 +105,8 @@ const ALLOWED_VIEW_MODES = new Set(["dashboard", "compare", "params", "curation"
    links and the filter form must carry their `view` param along. */
 const QUEUE_VIEW_MODES = new Set(["dashboard", "archive", "issues"]);
 
-function parseViewMode() {
-    const rawView = new URLSearchParams(window.location.search).get("view");
+function parseViewMode(search = window.location.search) {
+    const rawView = new URLSearchParams(search).get("view");
     return ALLOWED_VIEW_MODES.has(rawView) ? rawView : null;
 }
 
@@ -150,6 +150,20 @@ function parseSortDirection() {
     const sortDir = new URLSearchParams(window.location.search).get("sortDir");
     if (sortDir === "asc" || sortDir === "desc") return sortDir;
     return localStorage.getItem("sortDirection") === "asc" ? "asc" : "desc";
+}
+
+// Whether the dashboard leaves out queued jobs. On unless the URL or the stored
+// preference says otherwise.
+function parseHideQueued(search = window.location.search) {
+    const hideQueued = new URLSearchParams(search).get("hideQueued");
+    if (hideQueued === "true" || hideQueued === "false") return hideQueued === "true";
+    return localStorage.getItem("hideQueued") !== "false";
+}
+
+function updateHideQueuedUrl(hideQueued) {
+    const params = new URLSearchParams(window.location.search);
+    params.set("hideQueued", String(hideQueued));
+    window.history.replaceState(null, "", `${window.location.pathname}?${params}${window.location.hash}`);
 }
 
 function updateLayoutModeUrl(mode) {
@@ -214,6 +228,9 @@ function parseFilter(search = window.location.search) {
         // The search's free text: words (or "quoted phrases") every one of
         // which must appear in a job's identifying fields (see runSearchText).
         text: params.get("q") ?? null,
+        // The dashboard's "Hide queued" checkbox. A display preference rather
+        // than a search, so isFilterActive and the summary leave it out.
+        hideQueued: parseViewMode(search) === "dashboard" && parseHideQueued(search),
     };
 }
 
@@ -470,7 +487,10 @@ const isRunningNow = (run) => run.status === "running" && !isStalled(run) && !is
 
 function applyFilter(runs, filter) {
     const normalizedFilterStatus = normalizeStatus(filter.status);
+    // Asking for queued jobs, or for one job by its ID, outranks hiding them.
+    const hideQueued = filter.hideQueued && normalizedFilterStatus !== "queued" && !filter.jobId;
     return runs.filter((r) => {
+        if (hideQueued && r.status === "queued") return false;
         if (filter.dandisetId && r.dandisetId !== filter.dandisetId) return false;
         if (filter.subject && r.subject !== filter.subject) return false;
         if (filter.session && r.session !== filter.session) return false;
@@ -507,6 +527,9 @@ function applyFilter(runs, filter) {
     });
 }
 
+// The jobs in view that match the search, including any "Hide queued" leaves out.
+const searchedRuns = (filter = parseFilter()) => applyFilter(_runsInScope, { ...filter, hideQueued: false });
+
 /* Build a page URL with the given filter parameters.
    When on a named dashboard page (dashboard, archive, or issues), the matching
    view param is automatically preserved so navigation stays within that scope;
@@ -516,6 +539,7 @@ function narrowUrl(params, view = _viewMode) {
     sp.set("layout", parseLayoutMode());
     sp.set("sort", parseSortMode());
     sp.set("sortDir", parseSortDirection());
+    if (view === "dashboard") sp.set("hideQueued", String(parseHideQueued()));
     if (QUEUE_VIEW_MODES.has(view)) sp.set("view", view);
     if (params.dandiset) sp.set("dandiset", params.dandiset);
     if (params.subject) sp.set("subject", params.subject);
@@ -3433,7 +3457,7 @@ function setLiveQueue(liveQueue) {
     const filter = parseFilter();
     const isFiltered = isFilterActive(filter);
     _filteredRuns = applyFilter(_runsInScope, filter);
-    if (isFiltered && _filteredRuns.length === 0) {
+    if (isFiltered && searchedRuns(filter).length === 0) {
         showNoMatches();
     } else {
         rerenderRunsPreservingState();
@@ -3441,7 +3465,7 @@ function setLiveQueue(liveQueue) {
         document.getElementById("error").style.display = "none";
         showResults();
     }
-    renderSummary(isFiltered ? _filteredRuns : _runsInScope);
+    renderSummary(searchedRuns(filter));
     renderFilterBanner(filter, _runsInScope);
 }
 
@@ -8233,6 +8257,13 @@ function renderLayoutBar() {
     const sortOptionsHtml = SORT_MODES.map(
         (mode) => `<option value="${mode}"${_sortMode === mode ? " selected" : ""}>${SORT_MODE_LABELS[mode]}</option>`
     ).join("");
+    const hideQueuedHtml =
+        parseViewMode() === "dashboard"
+            ? `<label class="layout-hide-queued" title="Leave out jobs that have not started yet">
+            <input type="checkbox" data-hide-queued${parseHideQueued() ? " checked" : ""}>
+            Hide queued
+        </label>`
+            : "";
     return `<div class="layout-bar">
     <div class="layout-bar-group">
         <span class="layout-bar-label">View:</span>
@@ -8253,20 +8284,30 @@ function renderLayoutBar() {
             title="${isAscending ? "Sort ascending" : "Sort descending"}"
         >${isAscending ? "↑" : "↓"}</button>
     </div>
-    <button
-        class="layout-btn layout-btn-refresh"
-        type="button"
-        data-refresh-queue
-        aria-label="Refresh queue state"
-        title="Clear cache and reload queue state"
-    >↺ Refresh</button>
+    <div class="layout-bar-group">
+        ${hideQueuedHtml}
+        <button
+            class="layout-btn layout-btn-refresh"
+            type="button"
+            data-refresh-queue
+            aria-label="Refresh queue state"
+            title="Clear cache and reload queue state"
+        >↺ Refresh</button>
+    </div>
 </div>`;
 }
 
+function renderRunList(runs) {
+    const hiddenCount = runs.length === 0 ? searchedRuns().length : 0;
+    if (hiddenCount > 0) {
+        const jobs = hiddenCount === 1 ? "The only matching job is" : `All ${hiddenCount} matching jobs are`;
+        return `<p class="runs-empty">${jobs} queued. Untick "Hide queued" to show ${hiddenCount === 1 ? "it" : "them"}.</p>`;
+    }
+    return _layoutMode === "flat" ? renderFlatList(runs) : renderDandisets(runs);
+}
+
 function rerenderRuns() {
-    const sortedRuns = sortRuns(_filteredRuns);
-    document.getElementById("runs").innerHTML =
-        _layoutMode === "flat" ? renderFlatList(sortedRuns) : renderDandisets(sortedRuns);
+    document.getElementById("runs").innerHTML = renderRunList(sortRuns(_filteredRuns));
     initInlineHtmlFrames();
 }
 
@@ -8308,6 +8349,17 @@ function initLayoutToggle() {
         loadQueueData();
     });
     bar.addEventListener("change", (ev) => {
+        const hideQueuedBox = ev.target.closest("[data-hide-queued]");
+        if (hideQueuedBox) {
+            const hideQueued = hideQueuedBox.checked;
+            localStorage.setItem("hideQueued", String(hideQueued));
+            updateHideQueuedUrl(hideQueued);
+            // A load in flight reads the new value from the URL when it lands.
+            if (_activeFilterKey === null) return;
+            softResetForFilterChange({ live: true });
+            bar.querySelector("[data-hide-queued]")?.focus();
+            return;
+        }
         const select = ev.target.closest("[data-sort-mode]");
         if (!select) return;
         const mode = select.value;
@@ -9772,7 +9824,7 @@ function flushHydrationUpdates() {
     _filteredRuns = nextFiltered;
 
     if (membershipChanged) {
-        if (isFiltered && nextFiltered.length === 0) {
+        if (isFiltered && searchedRuns(filter).length === 0) {
             // Entering the empty-filter state mid-view: replace the stale list.
             showNoMatches();
         } else {
@@ -9790,7 +9842,7 @@ function flushHydrationUpdates() {
         if (_layoutMode !== "flat") refreshGroupBadges();
     }
 
-    renderSummary(isFiltered ? _filteredRuns : _runsInScope);
+    renderSummary(searchedRuns(filter));
     // Updates the search bar in place (its counts and suggestions catch up),
     // leaving any search being typed alone.
     renderFilterBanner(filter, _runsInScope);
@@ -9877,14 +9929,13 @@ function softResetForFilterChange({ live = false } = {}) {
     if (!live) _openGroupKeys = new Set();
     _flatRenderLimit = FLAT_RENDER_CHUNK;
 
-    if (isFiltered && filteredRuns.length === 0) {
+    if (isFiltered && searchedRuns(filter).length === 0) {
         // Possibly transient: the restarted hydration below may yet bring runs
         // into the filtered set (see the matching branch in loadQueueData).
         showNoMatches();
     } else {
-        renderSummary(isFiltered ? filteredRuns : _runsInScope);
-        document.getElementById("runs").innerHTML =
-            _layoutMode === "flat" ? renderFlatList(filteredRuns) : renderDandisets(sortRuns(filteredRuns));
+        renderSummary(searchedRuns(filter));
+        document.getElementById("runs").innerHTML = renderRunList(sortRuns(filteredRuns));
         initInlineHtmlFrames();
         initLayoutToggle();
         document.getElementById("error").style.display = "none";
@@ -10041,8 +10092,9 @@ async function loadQueueData() {
         updateLayoutModeUrl(_layoutMode);
         updateSortModeUrl(_sortMode);
         updateSortDirectionUrl(_sortDirection);
+        if (parseViewMode() === "dashboard") updateHideQueuedUrl(parseHideQueued());
 
-        if (isFiltered && filteredRuns.length === 0) {
+        if (isFiltered && searchedRuns(filter).length === 0) {
             renderFilterBanner(filter, runsInScope);
             showNoMatches();
             // No early return: hydration below may yet bring runs into the
@@ -10051,10 +10103,9 @@ async function loadQueueData() {
         } else {
             // Show the full summary for the in-scope runs; when a specific
             // filter is active show only the matching subset.
-            renderSummary(isFiltered ? filteredRuns : runsInScope);
+            renderSummary(searchedRuns(filter));
             renderFilterBanner(filter, runsInScope);
-            document.getElementById("runs").innerHTML =
-                _layoutMode === "flat" ? renderFlatList(filteredRuns) : renderDandisets(sortRuns(filteredRuns));
+            document.getElementById("runs").innerHTML = renderRunList(sortRuns(filteredRuns));
             initInlineHtmlFrames();
             initLayoutToggle();
             showResults();

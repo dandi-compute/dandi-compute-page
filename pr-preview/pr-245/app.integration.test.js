@@ -1014,6 +1014,85 @@ describe("progressive queue loading", () => {
         expect(document.querySelector("#runs .run-entry").className).toContain("status-failed");
     });
 
+    describe('the "Hide queued" checkbox', () => {
+        const QUEUED = { has_been_submitted: false, has_output: false, has_logs: false };
+        const load = async (search, entries) => {
+            window.history.replaceState(null, "", `/${search}`);
+            seedQueueState(
+                entries ?? [makeEntry({ dandiset_id: "000777" }), makeEntry({ dandiset_id: "000888", ...QUEUED })]
+            );
+            installFetch(new Map());
+            await loadQueueData();
+            await hydrationIdle();
+        };
+        const box = () => document.querySelector("[data-hide-queued]");
+        const shownCount = () => document.querySelectorAll("#runs .run-entry").length;
+        const urlValue = () => new URLSearchParams(window.location.search).get("hideQueued");
+        const queuedStat = () => document.querySelector("#summary .stat-queued .stat-value")?.textContent;
+
+        it.each(["flat", "tree"])("is on by default and toggles in place in the %s layout", async (layout) => {
+            await load(`?view=dashboard&layout=${layout}`);
+            const queuedShown = () => document.querySelector("#runs").textContent.includes("000888");
+            expect(box().checked).toBe(true);
+            expect(urlValue()).toBe("true");
+            expect(queuedShown()).toBe(false);
+            expect(queuedStat()).toBe("1");
+
+            box().click();
+            await hydrationIdle();
+            expect(box().checked).toBe(false);
+            expect(document.activeElement).toBe(box());
+            expect(urlValue()).toBe("false");
+            expect(queuedShown()).toBe(true);
+            expect(queuedStat()).toBe("1");
+
+            box().click();
+            await hydrationIdle();
+            expect(urlValue()).toBe("true");
+            expect(queuedShown()).toBe(false);
+        });
+
+        it.each([
+            ["the URL over the stored choice", "&hideQueued=false", "true", 2],
+            ["the stored choice without a URL value", "", "false", 2],
+            ["the default for an unknown URL value", "&hideQueued=maybe", null, 1],
+        ])("follows %s", async (_label, param, stored, expectedCount) => {
+            if (stored !== null) localStorage.setItem("hideQueued", stored);
+            await load(`?view=dashboard&layout=flat${param}`);
+            expect(shownCount()).toBe(expectedCount);
+        });
+
+        it.each([
+            ["a search for queued jobs", "&status=queued"],
+            ["a link to a queued job", "&job=job-000000000001"],
+        ])("gives way to %s", async (_label, param) => {
+            await load(`?view=dashboard&layout=flat${param}`);
+            expect(document.querySelector("#runs .run-entry").className).toContain("status-queued");
+        });
+
+        it.each([
+            ["", "All 2 matching jobs are queued."],
+            ["&dandiset=000888", "The only matching job is queued."],
+        ])("says so when every match is queued (%j)", async (param, message) => {
+            await load(`?view=dashboard&layout=flat${param}`, [
+                makeEntry({ dandiset_id: "000777", ...QUEUED }),
+                makeEntry({ dandiset_id: "000888", ...QUEUED }),
+            ]);
+            expect(document.querySelector("#runs .runs-empty").textContent).toContain(message);
+            expect(document.getElementById("layout-bar").style.display).toBe("");
+            box().click();
+            await hydrationIdle();
+            expect(shownCount()).toBeGreaterThan(0);
+        });
+
+        it("is absent from the archive, which hides nothing", async () => {
+            await load("?view=archive&layout=flat");
+            expect(box()).toBeNull();
+            expect(urlValue()).toBeNull();
+            expect(shownCount()).toBe(2);
+        });
+    });
+
     describe("a link to one job", () => {
         const seedTwoJobs = () => {
             seedQueueState([
