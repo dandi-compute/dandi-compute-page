@@ -258,7 +258,7 @@ describe("app integration behavior", () => {
         window.history.replaceState(
             null,
             "",
-            "/?layout=flat&sort=attempt&sortDir=desc&dandiset=001697&failureStep=pre-processing"
+            "/?layout=flat&sort=created_at&sortDir=desc&dandiset=001697&failureStep=pre-processing"
         );
         renderSummary([
             { status: "success", assetSizeBytes: 100 },
@@ -267,10 +267,10 @@ describe("app integration behavior", () => {
 
         const summaryHtml = document.getElementById("summary").innerHTML;
         expect(summaryHtml).toContain(
-            'class="stat-item stat-success" href="?layout=flat&amp;sort=attempt&amp;sortDir=desc&amp;dandiset=001697&amp;status=success"'
+            'class="stat-item stat-success" href="?layout=flat&amp;sort=created_at&amp;sortDir=desc&amp;dandiset=001697&amp;status=success"'
         );
         expect(summaryHtml).toContain(
-            'class="stat-item stat-failed" href="?layout=flat&amp;sort=attempt&amp;sortDir=desc&amp;dandiset=001697&amp;failureStep=pre-processing&amp;status=failed"'
+            'class="stat-item stat-failed" href="?layout=flat&amp;sort=created_at&amp;sortDir=desc&amp;dandiset=001697&amp;failureStep=pre-processing&amp;status=failed"'
         );
     });
 
@@ -749,6 +749,47 @@ describe("progressive queue loading", () => {
         expect(document.getElementById("summary").innerHTML).toContain("Total Runs");
     });
 
+    it.each([
+        ["by default", "/?view=dashboard"],
+        ["for a link that names the removed attempt sort", "/?view=dashboard&sort=attempt"],
+    ])("lists the newest job first %s", async (_label, url) => {
+        window.history.replaceState(null, "", url);
+        seedQueueState([
+            makeEntry({ subject: "older", created_at: "2026-10-01T00:00:00-04:00" }),
+            makeEntry({ subject: "newest", created_at: "2026-10-03T00:00:00-04:00" }),
+            makeEntry({ subject: "middle", created_at: "2026-10-02T00:00:00-04:00" }),
+        ]);
+        installFetch(new Map());
+
+        await loadQueueData();
+
+        const subjects = [...document.querySelectorAll("#runs .run-entry")].map(
+            (card) => /sub-([a-z]+)/.exec(card.dataset.runKey)[1]
+        );
+        expect(subjects).toEqual(["newest", "middle", "older"]);
+        const params = new URLSearchParams(window.location.search);
+        expect(params.get("sort")).toBe("created_at");
+        expect(params.get("sortDir")).toBe("desc");
+        expect(document.querySelector("[data-sort-mode]").value).toBe("created_at");
+    });
+
+    it("lists the Dandiset with the newest job first in the tree by default", async () => {
+        window.history.replaceState(null, "", "/?view=dashboard&layout=tree");
+        seedQueueState([
+            makeEntry({ dandiset_id: "000111", subject: "a", created_at: "2026-10-05T00:00:00-04:00" }),
+            makeEntry({ dandiset_id: "000111", subject: "b", created_at: "2026-10-01T00:00:00-04:00" }),
+            makeEntry({ dandiset_id: "000222", subject: "a", created_at: "2026-10-03T00:00:00-04:00" }),
+        ]);
+        installFetch(new Map());
+
+        await loadQueueData();
+
+        const groupKeys = [...document.querySelectorAll("#runs details.dandiset-group")].map(
+            (group) => group.dataset.groupKey
+        );
+        expect(groupKeys).toEqual(["d:000111", "d:000222"]);
+    });
+
     describe("settling capsules by each step's last attempt", () => {
         const TRACE_HEADER = "task_id\tname\tstatus\texit\tsubmit\tduration";
         const TRACE_RESUMED = [
@@ -971,6 +1012,85 @@ describe("progressive queue loading", () => {
         expect(document.getElementById("summary").style.display).toBe("");
         expect(document.getElementById("layout-bar").style.display).toBe("");
         expect(document.querySelector("#runs .run-entry").className).toContain("status-failed");
+    });
+
+    describe('the "Hide queued" checkbox', () => {
+        const QUEUED = { has_been_submitted: false, has_output: false, has_logs: false };
+        const load = async (search, entries) => {
+            window.history.replaceState(null, "", `/${search}`);
+            seedQueueState(
+                entries ?? [makeEntry({ dandiset_id: "000777" }), makeEntry({ dandiset_id: "000888", ...QUEUED })]
+            );
+            installFetch(new Map());
+            await loadQueueData();
+            await hydrationIdle();
+        };
+        const box = () => document.querySelector("[data-hide-queued]");
+        const shownCount = () => document.querySelectorAll("#runs .run-entry").length;
+        const urlValue = () => new URLSearchParams(window.location.search).get("hideQueued");
+        const queuedStat = () => document.querySelector("#summary .stat-queued .stat-value")?.textContent;
+
+        it.each(["flat", "tree"])("is on by default and toggles in place in the %s layout", async (layout) => {
+            await load(`?view=dashboard&layout=${layout}`);
+            const queuedShown = () => document.querySelector("#runs").textContent.includes("000888");
+            expect(box().checked).toBe(true);
+            expect(urlValue()).toBe("true");
+            expect(queuedShown()).toBe(false);
+            expect(queuedStat()).toBe("1");
+
+            box().click();
+            await hydrationIdle();
+            expect(box().checked).toBe(false);
+            expect(document.activeElement).toBe(box());
+            expect(urlValue()).toBe("false");
+            expect(queuedShown()).toBe(true);
+            expect(queuedStat()).toBe("1");
+
+            box().click();
+            await hydrationIdle();
+            expect(urlValue()).toBe("true");
+            expect(queuedShown()).toBe(false);
+        });
+
+        it.each([
+            ["the URL over the stored choice", "&hideQueued=false", "true", 2],
+            ["the stored choice without a URL value", "", "false", 2],
+            ["the default for an unknown URL value", "&hideQueued=maybe", null, 1],
+        ])("follows %s", async (_label, param, stored, expectedCount) => {
+            if (stored !== null) localStorage.setItem("hideQueued", stored);
+            await load(`?view=dashboard&layout=flat${param}`);
+            expect(shownCount()).toBe(expectedCount);
+        });
+
+        it.each([
+            ["a search for queued jobs", "&status=queued"],
+            ["a link to a queued job", "&job=job-000000000001"],
+        ])("gives way to %s", async (_label, param) => {
+            await load(`?view=dashboard&layout=flat${param}`);
+            expect(document.querySelector("#runs .run-entry").className).toContain("status-queued");
+        });
+
+        it.each([
+            ["", "All 2 matching jobs are queued."],
+            ["&dandiset=000888", "The only matching job is queued."],
+        ])("says so when every match is queued (%j)", async (param, message) => {
+            await load(`?view=dashboard&layout=flat${param}`, [
+                makeEntry({ dandiset_id: "000777", ...QUEUED }),
+                makeEntry({ dandiset_id: "000888", ...QUEUED }),
+            ]);
+            expect(document.querySelector("#runs .runs-empty").textContent).toContain(message);
+            expect(document.getElementById("layout-bar").style.display).toBe("");
+            box().click();
+            await hydrationIdle();
+            expect(shownCount()).toBeGreaterThan(0);
+        });
+
+        it("is absent from the archive, which hides nothing", async () => {
+            await load("?view=archive&layout=flat");
+            expect(box()).toBeNull();
+            expect(urlValue()).toBeNull();
+            expect(shownCount()).toBe(2);
+        });
     });
 
     describe("a link to one job", () => {

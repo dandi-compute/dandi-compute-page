@@ -4,6 +4,8 @@
 
 ### 🚀 Enhancement
 
+- Added a "Hide queued" checkbox beside the dashboard's Refresh button. It is on by default and kept in the URL as `hideQueued`. ([#245](https://github.com/dandi-compute/dandi-compute-page/pull/245))
+- Removed the Attempt sort option, which ordered nothing since jobs stopped carrying attempt numbers, and listed the newest jobs first by default. ([#245](https://github.com/dandi-compute/dandi-compute-page/pull/245))
 - Removed the Testing Status page and its tab, now that the system tests itself. The old `?view=tests` address shows the landing page. ([#246](https://github.com/dandi-compute/dandi-compute-page/pull/246))
 - Made Ctrl+A (Cmd+A on macOS) in an open log modal select the modal's content instead of the whole page behind it. ([#247](https://github.com/dandi-compute/dandi-compute-page/pull/247))
 - Added a Checksum Coverage section to the Status page. It shows how much of the S3 backup's blob mirror has a checksum verified in the last 90 days, in total and per blob head, with what is left never read or overdue and the heads with no recent run, so the dc-Verify-Checksums tasks in the live queue can be read against it. ([#242](https://github.com/dandi-compute/dandi-compute-page/pull/242))
