@@ -382,9 +382,10 @@ function deriveFlagStatus(run) {
 // everything derivable synchronously from the entry's output_paths map
 // (visualization images, log-file listing). The trace-refined status,
 // failureStep, tasks, provenance, QC, and viz links arrive later via the
-// hydration passes. failureStep stays null (= "not yet known") rather than
-// defaulting to "other" so failure-step filters never transiently over-match
-// before hydration.
+// hydration passes. A trace-aware table already settled its failed jobs, so one
+// it names no failed step for counts as "other" at once. Without such a table
+// failureStep stays null (= "not yet known"), so failure-step filters never
+// transiently over-match before hydration.
 //
 // statusProvisional marks runs whose displayed status glyph could still change
 // once the trace lands: a run with output counts as "success" from flags alone,
@@ -392,10 +393,11 @@ function deriveFlagStatus(run) {
 // authoritative upstream status) can only gain detail, never flip — their
 // badges are trustworthy immediately.
 function buildInitialRun(run) {
+    const isSettledFailure = isFailedStatus(run.stateStatus);
     return {
         ...run,
         status: deriveFlagStatus(run),
-        failureStep: run.stateFailureStep ?? null,
+        failureStep: run.stateFailureStep ?? (isSettledFailure ? "other" : null),
         memoryRetriedSteps: 0,
         statusProvisional: !run.stateStatus && !!(run.hasOutput && run.hasLogs),
         tasks: [],
@@ -2069,8 +2071,9 @@ function capsuleDatasetDescriptionPath(jobId, paths) {
 //   - `run_path` is the capsule directory, taken from its dataset_description.json;
 //   - `dataset_description_path` / `output_paths` map each asset path to its blob id;
 //   - the presence flags come from the capsule's `status` (pending → code only,
-//     stalled → submitted, failed → logs without output, successful → output)
-//     plus whether any of its assets sit under `logs/`.
+//     stalled → submitted, failed → logs without output, successful → output,
+//     partial_success → submitted) plus whether any of its assets sit under `logs/`
+//     and, for a partial success, `derivatives/`.
 // A table with a `failure_step` column was written by a core that settles a
 // capsule with output against its trace, so its `status` is passed through as
 // authoritative, with `failure_step` as its failure category. In an older
@@ -6133,10 +6136,10 @@ function neurosiftDandisetUrl(dandisetId) {
     return `https://neurosift.app/dandiset/${encodeURIComponent(dandisetId)}`;
 }
 
+const PARTIAL_DESCRIPTION = "the run failed, but its spike sorting output was kept";
+
 // A job card's status badge: its class, label and, for a claimed capsule the
 // live queue can speak to, a tooltip naming its array task.
-const PARTIAL_DESCRIPTION = "a step failed, but the spike sorting output was kept";
-
 function runStatusBadge(run) {
     if (run.status === "success") return { className: "status-success", label: "✓ Success", title: null };
     if (run.status === "partial") {
@@ -11016,7 +11019,7 @@ async function init() {
     if (_viewMode === "issues") {
         setPageCopy(
             "Common Issues in Failed Jobs",
-            `The most frequent errors across failed pipeline jobs, read from each job's Nextflow log in the <a href="?view=dashboard&status=failed">main queue</a> (Dandiset ${DERIVATIVES_DANDISET_ID}) and the <a href="?view=archive">failed-runs archive</a> (Dandiset ${ARCHIVE_DANDISET_ID}).`
+            `The most frequent errors across failed pipeline jobs, including <a href="?view=dashboard&status=partial">partial successes</a>, read from each job's Nextflow log in the <a href="?view=dashboard&status=failed">main queue</a> (Dandiset ${DERIVATIVES_DANDISET_ID}) and the <a href="?view=archive">failed-runs archive</a> (Dandiset ${ARCHIVE_DANDISET_ID}).`
         );
     }
     if (_viewMode === "status") {
