@@ -96,15 +96,7 @@ let _openGroupKeys = new Set();
 const FLAT_RENDER_CHUNK = 200;
 let _flatRenderLimit = FLAT_RENDER_CHUNK;
 
-const ALLOWED_VIEW_MODES = new Set([
-    "dashboard",
-    "compare",
-    "params",
-    "curation",
-    "archive",
-    "issues",
-    "status",
-]);
+const ALLOWED_VIEW_MODES = new Set(["dashboard", "compare", "params", "curation", "archive", "issues", "status"]);
 /* Views that render the shared filter banner over queue-state runs, so filter
    links and the filter form must carry their `view` param along. */
 const QUEUE_VIEW_MODES = new Set(["dashboard", "archive", "issues"]);
@@ -10033,9 +10025,7 @@ async function loadQueueData() {
         //   archive page  → show every entry from the archive state file as-is
         //   dashboard     → hide TEST_DANDISETS entries
         const runsInScope =
-            _viewMode === "archive"
-                ? sortedRuns
-                : sortedRuns.filter((r) => !TEST_DANDISETS.has(r.dandisetId));
+            _viewMode === "archive" ? sortedRuns : sortedRuns.filter((r) => !TEST_DANDISETS.has(r.dandisetId));
 
         const filter = parseFilter();
         const isFiltered = isFilterActive(filter);
