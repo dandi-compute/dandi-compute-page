@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.16.0";
+const APP_VERSION = "1.17.0";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -65,14 +65,13 @@ const REGISTERED_PARAMS_PATH = "src/dandi_compute_code/aind_ephys_pipeline/regis
 const REGISTERED_CONFIGS_PATH = "src/dandi_compute_code/aind_ephys_pipeline/registries/registered_configs.json";
 let PARAMS_REGISTRY = [];
 let CONFIG_REGISTRY = [];
-/* Dandisets used for internal testing – hidden from the main view and moved to
-   the dedicated Tests page (?view=tests). */
+/* Dandisets used for internal testing – hidden from the dashboard. */
 const TEST_DANDISETS = new Set(["001849"]);
 /* Per-dandiset fallback subject used when a queue entry carries a null subject */
 const DANDISET_SUBJECT_DEFAULTS = new Map([["001849", "test"]]);
 
 /* Module-level view mode ("dashboard" | "compare" | "params" | "curation" |
-   "tests" | "archive" | "status" | null), set during init */
+   "archive" | "status" | null), set during init */
 let _viewMode = null;
 
 /* Module-level layout mode ("flat" | "tree"), toggled by the layout bar */
@@ -97,19 +96,10 @@ let _openGroupKeys = new Set();
 const FLAT_RENDER_CHUNK = 200;
 let _flatRenderLimit = FLAT_RENDER_CHUNK;
 
-const ALLOWED_VIEW_MODES = new Set([
-    "dashboard",
-    "compare",
-    "params",
-    "curation",
-    "tests",
-    "archive",
-    "issues",
-    "status",
-]);
+const ALLOWED_VIEW_MODES = new Set(["dashboard", "compare", "params", "curation", "archive", "issues", "status"]);
 /* Views that render the shared filter banner over queue-state runs, so filter
    links and the filter form must carry their `view` param along. */
-const QUEUE_VIEW_MODES = new Set(["dashboard", "tests", "archive", "issues"]);
+const QUEUE_VIEW_MODES = new Set(["dashboard", "archive", "issues"]);
 
 function parseViewMode() {
     const rawView = new URLSearchParams(window.location.search).get("view");
@@ -123,7 +113,6 @@ function syncTopNav(viewMode = parseViewMode()) {
         { selector: '.site-view-toggle-link[href="?view=compare"]', mode: "compare" },
         { selector: '.site-view-toggle-link[href="?view=params"]', mode: "params" },
         { selector: '.site-view-toggle-link[href="?view=curation"]', mode: "curation" },
-        { selector: '.site-view-toggle-link[href="?view=tests"]', mode: "tests" },
         { selector: '.site-view-toggle-link[href="?view=archive"]', mode: "archive" },
         { selector: '.site-view-toggle-link[href="?view=issues"]', mode: "issues" },
         { selector: '.site-view-toggle-link[href="?view=status"]', mode: "status" },
@@ -515,7 +504,7 @@ function applyFilter(runs, filter) {
 }
 
 /* Build a page URL with the given filter parameters.
-   When on a named dashboard page (dashboard, tests, or archive), the matching
+   When on a named dashboard page (dashboard, archive, or issues), the matching
    view param is automatically preserved so navigation stays within that scope;
    pass `view` to link into a queue view from elsewhere (e.g. the Status page). */
 function narrowUrl(params, view = _viewMode) {
@@ -1281,10 +1270,6 @@ function searchSuggestionGroups(text, caret, runs, viewMode = _viewMode) {
 
 function renderScopedPageBanner() {
     const scopedPageBanners = {
-        tests: {
-            label: "🧪 Tests",
-            desc: "Showing internal test runs only (Dandiset 001849)",
-        },
         issues: {
             label: "🧩 Common Issues",
             desc: "Most frequent errors across failed jobs, from the main queue and the failed-runs archive",
@@ -1553,8 +1538,8 @@ function initSearchForm(form) {
     });
 }
 
-// Render the filter banner: the page's scope note (Tests/Archive/Common
-// Issues) and the search bar, over `availableRuns` (whose values the
+// Render the filter banner: the page's scope note (Common Issues only)
+// and the search bar, over `availableRuns` (whose values the
 // suggestions offer). The form is built once per view and then updated in
 // place, so a refresh mid-typing (e.g. a hydration flush) keeps the draft,
 // focus, and caret; the input only takes the applied search when that changes.
@@ -9992,7 +9977,7 @@ function initInPageFilterNavigation() {
 
 /* ─── Queue data loader ─────────────────────────────────────── */
 // Fetches, processes, and renders the queue state for the current view.
-// Only applies to the dashboard queue views ("main", "tests", and "archive");
+// Only applies to the dashboard queue views ("dashboard" and "archive");
 // the "compare" and "params" views are handled separately in init() and never
 // call this function.
 // Called on initial page load and when the user clicks the Refresh button.
@@ -10037,15 +10022,10 @@ async function loadQueueData() {
         const sortedRuns = sortRuns(initialRuns, parseSortMode());
 
         // Scope runs by view mode:
-        //   tests page    → show only TEST_DANDISETS entries
         //   archive page  → show every entry from the archive state file as-is
-        //   main page     → hide TEST_DANDISETS entries
+        //   dashboard     → hide TEST_DANDISETS entries
         const runsInScope =
-            _viewMode === "tests"
-                ? sortedRuns.filter((r) => TEST_DANDISETS.has(r.dandisetId))
-                : _viewMode === "archive"
-                  ? sortedRuns
-                  : sortedRuns.filter((r) => !TEST_DANDISETS.has(r.dandisetId));
+            _viewMode === "archive" ? sortedRuns : sortedRuns.filter((r) => !TEST_DANDISETS.has(r.dandisetId));
 
         const filter = parseFilter();
         const isFiltered = isFilterActive(filter);
@@ -10379,11 +10359,10 @@ function formatIssueDate(value) {
     return Number.isNaN(date.getTime()) ? String(value).slice(0, 10) : date.toISOString().slice(0, 10);
 }
 
-// Link to the job on the dashboard, tests, or archive page. A run without a job
+// Link to the job on the dashboard or archive page. A run without a job
 // id is narrowed to its session instead.
 function issueRunHref(run) {
-    const queueView = TEST_DANDISETS.has(run.dandisetId) ? "tests" : "dashboard";
-    const view = run.source === "archive" ? "archive" : queueView;
+    const view = run.source === "archive" ? "archive" : "dashboard";
     const params = run.jobId
         ? { job: run.jobId }
         : { dandiset: run.dandisetId, subject: run.subject, session: run.session, status: "failed" };
