@@ -634,7 +634,9 @@ describe("app unit behavior", () => {
         host.innerHTML = renderRunTags({ status: "failed", failureStep: "other", pendingRerun });
         const tag = host.querySelector(".run-tag-rerun");
         expect(tag.querySelector(".run-tag-value").textContent).toBe(expectedValue);
-        expect(new URL(tag.href, "http://x/").searchParams.get("q")).toBe("job-new");
+        const params = new URL(tag.href, "http://x/").searchParams;
+        expect(params.get("job")).toBe("job-new");
+        expect(params.get("q")).toBeNull();
     });
 
     it("doesn't tag a successful job with a rerun", () => {
@@ -2820,6 +2822,19 @@ describe("search terms", () => {
         ]);
     });
 
+    it.each([
+        ["jobs", "job"],
+        ["sub-ject", "subject"],
+        ["sise", "size"],
+        ["sib", "size"],
+        ["doi", null],
+        ["nwb", null],
+    ])("suggests the closest key for %s:, if any (%s)", (typed, expected) => {
+        const { problems } = searchTermsToParams(parseSearchTerms(`${typed}:x`));
+        const hint = expected ? ` Did you mean ${expected}:?` : "";
+        expect(problems).toEqual([`There is no ${typed}: filter, so it was searched as text.${hint}`]);
+    });
+
     it("reads a filter set back as search text", () => {
         expect(
             filterToSearchText({
@@ -2965,6 +2980,16 @@ describe("pipeline and free-text filters", () => {
         expect(applyFilter(runs, { text: "mouse3" })).toEqual([]);
     });
 
+    it.each([
+        ["a job but not its -2 sibling", "job-260704f5e850", ["job-260704f5e850"]],
+        ["the sibling alone", "job-260704f5e850-2", ["job-260704f5e850-2"]],
+        ["nothing for part of an ID", "job-260704", []],
+        ["every job for an empty ID", "", ["job-260704f5e850", "job-260704f5e850-2", null]],
+    ])("filters by job ID exactly: %s", (_label, jobId, expected) => {
+        const siblings = [{ jobId: "job-260704f5e850" }, { jobId: "job-260704f5e850-2" }, { jobId: null }];
+        expect(applyFilter(siblings, { jobId }).map((run) => run.jobId)).toEqual(expected);
+    });
+
     it("displays pipeline names with hyphens", () => {
         expect(pipelineDisplayName("aind+ephys")).toBe("aind-ephys");
         expect(pipelineDisplayName(null)).toBe("");
@@ -3026,6 +3051,74 @@ describe("job card tags", () => {
 
     it("leaves jobs without a pipeline untagged", () => {
         expect(renderRunTags({ ...run, pipelineName: null })).toBe("");
+    });
+});
+
+describe("job links", () => {
+    const run = {
+        status: "success",
+        tasks: [],
+        generatedBy: [],
+        logFiles: [],
+        outputPaths: {},
+        path: "derivatives/dandiset-001697/sub-A/pipeline-aind+ephys/job-260704f5e850",
+        dandisetId: "001697",
+        subject: "A",
+        session: null,
+        pipelineName: "aind+ephys",
+        pipelineVersion: "v1",
+        paramsProfile: "fast",
+        jobId: "job-260704f5e850",
+    };
+    const identityOf = (html) => {
+        const container = document.createElement("div");
+        container.innerHTML = html;
+        return container.querySelector(".run-entry .run-attempt");
+    };
+
+    afterEach(() => window.history.replaceState(null, "", "/"));
+
+    describe.each([
+        ["flat", (item) => renderFlatList([item])],
+        ["tree", (item) => renderDandisets([item])],
+    ])("on a card in the %s layout", (layout, render) => {
+        it("link the job ID to that job alone, dropping the current search", () => {
+            window.history.replaceState(null, "", `/?layout=${layout}&sort=created_at&sortDir=asc&status=success&q=A`);
+            const link = identityOf(render(run)).querySelector("a");
+            expect(link.textContent.replace("\u00a0", " ")).toBe("Job job-260704f5e850");
+            expect(link.getAttribute("href")).toBe(
+                `?layout=${layout}&sort=created_at&sortDir=asc&job=job-260704f5e850`
+            );
+        });
+
+        it("keep pointing at the job once it is the one shown", () => {
+            const search = `?layout=${layout}&sort=created_at&sortDir=asc&job=job-260704f5e850`;
+            window.history.replaceState(null, "", `/${search}`);
+            expect(identityOf(render(run)).querySelector("a").getAttribute("href")).toBe(search);
+        });
+
+        it("escape the job ID", () => {
+            const jobId = 'job-"><img src=x>&view=status';
+            const link = identityOf(render({ ...run, jobId })).querySelector("a");
+            expect(link.textContent.replace("\u00a0", " ")).toBe(`Job ${jobId}`);
+            expect(link.children).toHaveLength(0);
+            expect(new URLSearchParams(link.getAttribute("href")).get("job")).toBe(jobId);
+        });
+
+        it("are left out for a run without a job ID", () => {
+            const identity = identityOf(render({ ...run, jobId: null, attempt: 2 }));
+            expect(identity.textContent.replace("\u00a0", " ")).toBe("Attempt 2");
+            expect(identity.querySelector("a")).toBeNull();
+        });
+    });
+
+    it("leave the job term in place in the card's tag links", () => {
+        window.history.replaceState(null, "", "/?view=dashboard&layout=flat&job=job-260704f5e850");
+        const host = document.createElement("div");
+        host.innerHTML = renderRunTags(run);
+        const params = new URLSearchParams(host.querySelector(".run-tag-pipeline").getAttribute("href"));
+        expect(params.get("pipeline")).toBe("aind-ephys");
+        expect(params.get("job")).toBe("job-260704f5e850");
     });
 });
 
@@ -6165,6 +6258,34 @@ describe("common issue summary card", () => {
         const chipLabels = [...li.querySelectorAll(".issue-chip-label")].map((el) => el.textContent);
         expect(chipLabels.includes("Source")).toBe(hasSource);
         expect(li.querySelector("details").dataset.section ?? null).toBe(section);
+    });
+
+    it.each([
+        ["a main queue job", { source: "main", jobId: "job-1" }, "dashboard", { jobId: "job-1" }],
+        [
+            "a job of a test Dandiset",
+            { source: "main", dandisetId: "001849", jobId: "job-1" },
+            "tests",
+            { jobId: "job-1" },
+        ],
+        ["an archived job", { source: "archive", jobId: "job-1" }, "archive", { jobId: "job-1" }],
+        [
+            "a run without a job ID, by its session",
+            { source: "archive", jobId: null, attempt: 2 },
+            "archive",
+            { dandisetId: "000001", subject: "A", session: "s1", status: "failed" },
+        ],
+    ])("links its jobs table to %s", (_label, overrides, expectedView, expectedFilter) => {
+        window.history.replaceState(null, "", "/?view=issues&layout=tree");
+        const [linked] = groupIssues([
+            { ...run("main", "ValueError: boom"), subject: "A", session: "s1", ...overrides },
+        ]);
+        const tpl = document.createElement("template");
+        tpl.innerHTML = renderIssueGroup(linked, 1, 1, 1, parseFilter(""));
+        window.history.replaceState(null, "", tpl.content.querySelector(".issue-job-link").getAttribute("href"));
+        expect(parseViewMode()).toBe(expectedView);
+        expect(parseLayoutMode()).toBe("flat");
+        expect(parseFilter()).toEqual({ ...parseFilter(""), ...expectedFilter });
     });
 
     it("links to the Common Issues page at one signature", () => {
