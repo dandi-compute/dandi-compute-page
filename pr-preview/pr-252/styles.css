@@ -41,7 +41,8 @@
     --color-accent-hover: #3d8a97;
     --color-accent-subtle: rgba(83, 168, 182, 0.1);
     --color-success-bg: rgba(76, 175, 130, 0.08);
-    --color-partial-bg: rgba(194, 154, 31, 0.08);
+    --color-partial: #94700f;
+    --color-partial-bg: rgba(194, 154, 31, 0.12);
     --color-failed-bg: rgba(224, 92, 92, 0.08);
 
     --color-queued-bg: rgba(83, 168, 182, 0.08);

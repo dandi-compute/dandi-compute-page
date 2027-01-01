@@ -1609,18 +1609,6 @@ describe("fetchQueueState", () => {
         ["failed", [], { has_been_submitted: true, has_output: false, has_logs: true }, "failed"],
         ["successful", [], { has_been_submitted: true, has_output: true, has_logs: false }, "success"],
         ["successful", ["logs/trace.txt"], { has_been_submitted: true, has_output: true, has_logs: true }, "success"],
-        [
-            "partial_success",
-            ["logs/trace.txt", "logs/intermediate/nwb/a.nwb"],
-            { has_been_submitted: true, has_output: false, has_logs: true },
-            "failed", // no failure_step column here, so the page settles the status itself
-        ],
-        [
-            "partial_success",
-            ["logs/trace.txt", "derivatives/nwb/a.nwb"],
-            { has_been_submitted: true, has_output: true, has_logs: true },
-            "success",
-        ],
     ])(
         "maps a %s capsule with extra paths %j onto flags %j (page status %s)",
         async (status, extra, flags, pageStatus) => {
@@ -1681,6 +1669,30 @@ describe("fetchQueueState", () => {
         }
     );
 
+    it.each([
+        ["without outputs", "logs/intermediate/nwb/a.nwb", false],
+        ["with outputs", "derivatives/nwb/a.nwb", true],
+    ])("reads a partial success %s", async (_label, relativePath, expectedHasOutput) => {
+        installQueueTablesFetch({
+            dandisetId: "001697",
+            jobsTsv: makeTsv(TRACE_AWARE_JOBS_TSV_FIELD_NAMES, [
+                { ...SAMPLE_JOB, status: "partial_success", failure_step: "quality_control" },
+            ]),
+            pathsTsv: makePathsTsv([
+                {
+                    job_id: SAMPLE_JOB.job_id,
+                    path: `${CAPSULE_DIRECTORY}/dataset_description.json`,
+                    content_id: "dd-blob",
+                },
+                { job_id: SAMPLE_JOB.job_id, path: `${CAPSULE_DIRECTORY}/${relativePath}`, content_id: "kept" },
+            ]),
+        });
+
+        const run = buildInitialRun(parseQueueEntries(await fetchQueueState())[0]);
+
+        expect([run.status, run.failureStep, run.hasOutput]).toEqual(["partial", "other", expectedHasOutput]);
+    });
+
     it("settles a trace-aware table's status at first render", async () => {
         installQueueTablesFetch({
             dandisetId: "001697",
@@ -1691,6 +1703,34 @@ describe("fetchQueueState", () => {
         const initial = buildInitialRun(parseQueueEntries(await fetchQueueState())[0]);
 
         expect([initial.status, initial.statusProvisional]).toEqual(["success", false]);
+    });
+
+    it.each([
+        ["without a failed step as other", "failed", "", "other"],
+        ["with a failed step as that step", "failed", "preprocessing", "pre-processing"],
+        ["that succeeded without a failure step", "successful", "", null],
+    ])("counts a trace-aware table's job %s at first render", async (_label, status, failureStep, expected) => {
+        installQueueTablesFetch({
+            dandisetId: "001697",
+            jobsTsv: makeTsv(TRACE_AWARE_JOBS_TSV_FIELD_NAMES, [{ ...SAMPLE_JOB, status, failure_step: failureStep }]),
+            pathsTsv: makePathsTsv(SAMPLE_PATHS),
+        });
+
+        const initial = buildInitialRun(parseQueueEntries(await fetchQueueState())[0]);
+
+        expect(initial.failureStep).toBe(expected);
+    });
+
+    it("leaves an older table's failed step for the trace to settle", async () => {
+        installQueueTablesFetch({
+            dandisetId: "001697",
+            jobsTsv: makeJobsTsv([{ ...SAMPLE_JOB, status: "failed" }]),
+            pathsTsv: makePathsTsv(SAMPLE_PATHS),
+        });
+
+        const initial = buildInitialRun(parseQueueEntries(await fetchQueueState())[0]);
+
+        expect([initial.status, initial.failureStep]).toEqual(["failed", null]);
     });
 
     it("leaves an older table's successful status for the trace to settle", async () => {

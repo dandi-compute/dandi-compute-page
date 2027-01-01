@@ -263,7 +263,7 @@ describe("app integration behavior", () => {
         expect(document.getElementById("summary").innerHTML).toContain("2.5 TB");
     });
 
-    it("renders clickable success and failed summary counters that apply status filtering", () => {
+    it("renders clickable success, partial and failed summary counters that apply status filtering", () => {
         window.history.replaceState(
             null,
             "",
@@ -271,6 +271,7 @@ describe("app integration behavior", () => {
         );
         renderSummary([
             { status: "success", assetSizeBytes: 100 },
+            { status: "partial", assetSizeBytes: 150 },
             { status: "failed", assetSizeBytes: 200 },
         ]);
 
@@ -279,8 +280,16 @@ describe("app integration behavior", () => {
             'class="stat-item stat-success" href="?layout=flat&amp;sort=created_at&amp;sortDir=desc&amp;dandiset=001697&amp;status=success"'
         );
         expect(summaryHtml).toContain(
+            'class="stat-item stat-partial" href="?layout=flat&amp;sort=created_at&amp;sortDir=desc&amp;dandiset=001697&amp;failureStep=pre-processing&amp;status=partial"'
+        );
+        expect(summaryHtml).toContain(
             'class="stat-item stat-failed" href="?layout=flat&amp;sort=created_at&amp;sortDir=desc&amp;dandiset=001697&amp;failureStep=pre-processing&amp;status=failed"'
         );
+    });
+
+    it("leaves the partial counter out when there are none", () => {
+        renderSummary([{ status: "success" }, { status: "failed" }]);
+        expect(document.querySelector("#summary .stat-partial")).toBeNull();
     });
 
     it("shows only the diff content region on the diff page", () => {
@@ -339,6 +348,7 @@ describe("app integration behavior", () => {
         const runs = [
             { status: "failed", dandisetId: "001697", subject: "sub-1", session: "ses-1", pipelineVersion: "v1" },
             { status: "success", dandisetId: "001697", subject: "sub-2", session: "ses-2", pipelineVersion: "v1" },
+            { status: "partial", dandisetId: "001697", subject: "sub-3", session: "ses-3", pipelineVersion: "v1" },
         ];
         renderFilterBanner(parseFilter(), runs);
 
@@ -346,7 +356,7 @@ describe("app integration behavior", () => {
         expect(banner.querySelector(".run-search-input").value).toBe("status:failed");
         expect(banner.querySelector(".run-search-status").hidden).toBe(true);
         // Status suggestions only offer statuses some job has.
-        expect(suggest("status:")).toEqual(["status:failed", "status:success"]);
+        expect(suggest("status:")).toEqual(["status:failed", "status:partial", "status:success"]);
     });
 
     const SCOPED_RUNS = [
