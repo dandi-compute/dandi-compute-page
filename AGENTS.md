@@ -26,5 +26,6 @@
 ## Tests
 
 - To the best of your ability, ensure the tests pass (`npm run test:run`) before pushing.
+- Read [docs/development.md](docs/development.md) before running the page in a browser or faking its data.
 - Follow assertion style: actual on the left, expected on the right (`expect(actual).toBe(expected)`).
 - Use `it.each` or `describe.each` wherever appropriate to reduce duplication in test cases.
