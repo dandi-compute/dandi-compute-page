@@ -6495,6 +6495,9 @@ function renderTraceSection(tasks) {
 </details>`;
 }
 
+// How the modal shows a log file.
+const logFormat = (fileName) => ({ isHtml: fileName.endsWith(".html"), asTable: fileName === "trace.txt" });
+
 // The lasting address of one of a job's log files. It opens the log over the
 // job's card on the page that holds the job (see openLinkedLog). Null for a run
 // without a job ID, which no link can name.
@@ -6509,11 +6512,12 @@ function logPageHref(run, fileName) {
 // the modal's heading.
 function renderLogButton(run, { name, url, title }) {
     const pageHref = logPageHref(run, name);
+    const { isHtml, asTable } = logFormat(name);
     return `<button class="log-link"
             data-log-url="${e(url)}"
             data-log-label="${e(title)}"
-            data-log-html="${name.endsWith(".html")}"
-            data-log-table="${name === "trace.txt"}"
+            data-log-html="${isHtml}"
+            data-log-table="${asTable}"
             ${pageHref ? `data-log-page="${e(pageHref)}"` : ""}>${e(logLabel(name))}</button>`;
 }
 
@@ -8432,6 +8436,10 @@ function initLayoutToggle() {
 }
 /* ─── Log modal ─────────────────────────────────────────────── */
 let _modalGeneration = 0;
+// The page's own title, while a log opened from its link has replaced it.
+let _pageTitle = null;
+// What had the focus before a log took it.
+let _focusBeforeLog = null;
 
 /* ─── Inline "Open" object URLs ─────────────────────────────────
    S3 blob objects are content-addressed and extension-less, so linking the
@@ -8547,6 +8555,8 @@ function initModal() {
     }
 }
 
+const RAW_FILE_LABEL = "↗ Raw file";
+
 function setModalExternalLink(externalHref, externalLabel = "↗ Open") {
     const extLink = document.getElementById("log-modal-external");
     extLink.textContent = externalLabel;
@@ -8578,25 +8588,24 @@ function setModalTitle(title) {
 // where the cards would be.
 function openLinkedLog() {
     const params = new URLSearchParams(window.location.search);
-    const fileName = params.get("log");
-    const run = fileName ? _runsInScope.find((r) => r.jobId === params.get("job")) : null;
+    const [jobId, fileName] = [params.get("job"), params.get("log")];
+    const run = jobId && fileName ? _runsInScope.find((r) => r.jobId === jobId) : null;
     if (!run) return;
+    const title = `${logLabel(fileName)} — ${jobId}`;
     const fileUrl = runLogFiles(run).includes(fileName) ? resolveBlobUrl(run, `${run.path}/logs/${fileName}`) : null;
     if (fileUrl) {
-        openLogModal({
-            fileUrl,
-            title: `${logLabel(fileName)} — ${run.jobId}`,
-            isHtml: fileName.endsWith(".html"),
-            asTable: fileName === "trace.txt",
-        });
+        openLogModal({ fileUrl, title, ...logFormat(fileName) });
     } else {
-        openHtmlModal(run.jobId, `<p class="log-modal-error">This job has no log file named ${e(fileName)}.</p>`);
+        openHtmlModal(jobId, `<p class="log-modal-error">This job has no log file named ${e(fileName)}.</p>`);
     }
     document.getElementById("log-modal").classList.add("log-modal-full");
+    // Tells the browser tabs of several open logs apart.
+    _pageTitle = document.title;
+    document.title = title;
 }
 
 // `pageHref` is the log's lasting address, which "Open" leads to. Without one,
-// as when the page was opened at that address, "Open" leads to the bare file.
+// as when the page was opened at that address, "Raw file" leads to the bare file.
 function openLogModal({ fileUrl, title, isHtml, asTable, pageHref = null }) {
     const overlay = document.getElementById("log-modal");
     const bodyEl = document.getElementById("log-modal-body");
@@ -8605,7 +8614,7 @@ function openLogModal({ fileUrl, title, isHtml, asTable, pageHref = null }) {
     revokeModalObjectUrls();
 
     setModalTitle(title);
-    // Without a page to link to, hide "Open" until the content is loaded. We
+    // Without a page to link to, hide the button until the content is loaded. We
     // then point it at an inline object URL so the browser renders the file
     // instead of downloading it.
     setModalExternalLink(pageHref);
@@ -8613,16 +8622,21 @@ function openLogModal({ fileUrl, title, isHtml, asTable, pageHref = null }) {
     document.body.style.overflow = "hidden";
 
     bodyEl.innerHTML = `<div class="log-modal-loading"><div class="spinner"></div> Loading…</div>`;
+    // So that the keyboard scrolls the log rather than the page behind it.
+    if (!overlay.contains(document.activeElement)) _focusBeforeLog = document.activeElement;
+    bodyEl.tabIndex = -1;
+    bodyEl.focus();
     fetchLogText(fileUrl).then((content) => {
         if (_modalGeneration !== generation) return;
         if (content === null) {
             // Fall back to the raw URL so the user can still try to retrieve it.
-            setModalExternalLink(fileUrl);
+            setModalExternalLink(fileUrl, RAW_FILE_LABEL);
             bodyEl.innerHTML = `<p class="log-modal-error">Failed to load log file.</p>`;
             return;
         }
         if (!pageHref) {
-            setModalExternalLink(makeObjectUrl([content], isHtml ? "text/html" : "text/plain") ?? fileUrl);
+            const rawUrl = makeObjectUrl([content], isHtml ? "text/html" : "text/plain") ?? fileUrl;
+            setModalExternalLink(rawUrl, RAW_FILE_LABEL);
         }
         bodyEl.innerHTML = "";
         if (isHtml) {
@@ -8679,6 +8693,10 @@ function closeLogModal() {
     overlay.classList.remove("log-modal-full");
     document.body.style.overflow = "";
     document.getElementById("log-modal-body").innerHTML = "";
+    _focusBeforeLog?.focus();
+    _focusBeforeLog = null;
+    if (_pageTitle !== null) document.title = _pageTitle;
+    _pageTitle = null;
     // The page is no longer at the log its address named.
     const url = new URL(window.location.href);
     if (url.searchParams.has("log")) {
