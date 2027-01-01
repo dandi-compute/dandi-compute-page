@@ -1450,6 +1450,15 @@ describe("progressive queue loading", () => {
 
             expect(blobRequests()).toContain(reportUrl);
             expect(iframe.getAttribute("srcdoc")).toContain("report row");
+
+            // Reopening asks the report for its height again.
+            const postMessage = vi.spyOn(iframe.contentWindow, "postMessage");
+            section.open = false;
+            section.dispatchEvent(new Event("toggle"));
+            section.open = true;
+            section.dispatchEvent(new Event("toggle"));
+            await new Promise((r) => setTimeout(r, 5)); // rAF stub tick
+            expect(postMessage).toHaveBeenCalledWith({ type: "requestHeight" }, "*");
         } finally {
             global.requestAnimationFrame = rafOriginal;
         }
@@ -2308,7 +2317,13 @@ describe("common issues page", () => {
         it("reads no logs until a failed job's Logs section is opened", async () => {
             expect(logFetches()).toBe(0);
             expect(document.querySelectorAll(".run-issue")).toHaveLength(0);
-            expect(cardFor("d").querySelector(".run-issue-slot")).toBeNull();
+        });
+
+        it("gives a successful job's Logs section no slot and reads no logs for it", async () => {
+            const card = await openLogs("d");
+            expect(card.querySelector(".log-link")).not.toBeNull();
+            expect(card.querySelector(".run-issue-slot")).toBeNull();
+            expect(logFetches()).toBe(0);
         });
 
         it("shows the shared group's summary card, linked to the Common Issues page", async () => {

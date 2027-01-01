@@ -8782,7 +8782,7 @@ function initInlineHtmlFrames(root = document) {
     // frames it reveals and request a fresh height measurement from frames
     // that are already loaded. State lives at module level (see
     // _framePatchedContent) so listeners attached by one invocation (e.g. a
-    // group opener from the initial render) also serve iframes registered by a
+    // group opener wired earlier) also serve iframes registered by a
     // later one (e.g. a run card replaced during hydration).
     root.querySelectorAll("details").forEach((details) => {
         if (details.dataset.framesWired) return;
@@ -9697,8 +9697,9 @@ function renderLazySectionBody(details) {
     details.dataset.bodyRendered = "1";
     full.querySelector(":scope > summary")?.remove();
     details.append(...full.childNodes);
-    // From the document down, so that the groups around the card are wired to
-    // re-measure the new frames when they reopen.
+    // From the document down, since it only wires elements below the root it is
+    // given: this section and the version and params groups around the card must
+    // all re-measure the new frames when they reopen.
     if (details.isConnected && details.querySelector("iframe[data-srcdoc-url]")) initInlineHtmlFrames();
     return true;
 }
