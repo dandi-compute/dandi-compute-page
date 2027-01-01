@@ -282,6 +282,8 @@ describe("app unit behavior", () => {
         expect(parseViewMode()).toBe("status");
         window.history.replaceState(null, "", "/?view=bogus");
         expect(parseViewMode()).toBe(null);
+        window.history.replaceState(null, "", "/?view=tests");
+        expect(parseViewMode()).toBe(null);
         window.history.replaceState(null, "", "/");
         expect(parseViewMode()).toBe(null);
     });
@@ -291,7 +293,6 @@ describe("app unit behavior", () => {
             <nav>
                 <a class="site-welcome-link site-view-toggle-link" href="./"></a>
                 <a class="site-dashboard-link site-view-toggle-link" href="?view=dashboard"></a>
-                <a class="site-tests-link site-view-toggle-link" href="?view=tests"></a>
                 <a class="site-diffs-link site-view-toggle-link" href="?view=compare"></a>
                 <a class="site-params-link site-view-toggle-link" href="?view=params"></a>
                 <a class="site-status-link site-view-toggle-link" href="?view=status"></a>
@@ -302,7 +303,6 @@ describe("app unit behavior", () => {
 
         expect(document.querySelector(".site-welcome-link").classList.contains("active")).toBe(false);
         expect(document.querySelector(".site-dashboard-link").classList.contains("active")).toBe(false);
-        expect(document.querySelector(".site-tests-link").classList.contains("active")).toBe(false);
         expect(document.querySelector(".site-diffs-link").classList.contains("active")).toBe(true);
         expect(document.querySelector(".site-diffs-link").getAttribute("aria-current")).toBe("page");
         expect(document.querySelector(".site-params-link").classList.contains("active")).toBe(false);
@@ -319,7 +319,6 @@ describe("app unit behavior", () => {
             <nav>
                 <a class="site-welcome-link site-view-toggle-link" href="./"></a>
                 <a class="site-dashboard-link site-view-toggle-link active" href="?view=dashboard" aria-current="page"></a>
-                <a class="site-tests-link site-view-toggle-link active" href="?view=tests" aria-current="page"></a>
                 <a class="site-diffs-link site-view-toggle-link active" href="?view=compare" aria-current="page"></a>
                 <a class="site-params-link site-view-toggle-link active" href="?view=params" aria-current="page"></a>
             </nav>
@@ -331,8 +330,6 @@ describe("app unit behavior", () => {
         expect(document.querySelector(".site-welcome-link").getAttribute("aria-current")).toBe("page");
         expect(document.querySelector(".site-dashboard-link").classList.contains("active")).toBe(false);
         expect(document.querySelector(".site-dashboard-link").hasAttribute("aria-current")).toBe(false);
-        expect(document.querySelector(".site-tests-link").classList.contains("active")).toBe(false);
-        expect(document.querySelector(".site-tests-link").hasAttribute("aria-current")).toBe(false);
         expect(document.querySelector(".site-diffs-link").classList.contains("active")).toBe(false);
         expect(document.querySelector(".site-diffs-link").hasAttribute("aria-current")).toBe(false);
         expect(document.querySelector(".site-params-link").classList.contains("active")).toBe(false);
@@ -344,7 +341,6 @@ describe("app unit behavior", () => {
             <nav>
                 <a class="site-welcome-link site-view-toggle-link" href="./"></a>
                 <a class="site-dashboard-link site-view-toggle-link" href="?view=dashboard"></a>
-                <a class="site-tests-link site-view-toggle-link" href="?view=tests"></a>
             </nav>
         `;
 
@@ -354,29 +350,6 @@ describe("app unit behavior", () => {
         expect(dashboardLink.classList.contains("active")).toBe(true);
         expect(dashboardLink.getAttribute("aria-current")).toBe("page");
         expect(document.querySelector(".site-welcome-link").classList.contains("active")).toBe(false);
-        expect(document.querySelector(".site-tests-link").classList.contains("active")).toBe(false);
-    });
-
-    it("marks tests top nav link as active when tests view is selected", () => {
-        document.body.innerHTML = `
-            <nav>
-                <a class="site-welcome-link site-view-toggle-link" href="./"></a>
-                <a class="site-dashboard-link site-view-toggle-link" href="?view=dashboard"></a>
-                <a class="site-diffs-link site-view-toggle-link" href="?view=compare"></a>
-                <a class="site-params-link site-view-toggle-link" href="?view=params"></a>
-                <a class="site-tests-link site-view-toggle-link" href="?view=tests"></a>
-            </nav>
-        `;
-
-        syncTopNav("tests");
-        const testsLink = document.querySelector('.site-view-toggle-link[href="?view=tests"]');
-
-        expect(testsLink.classList.contains("active")).toBe(true);
-        expect(testsLink.getAttribute("aria-current")).toBe("page");
-        expect(document.querySelector(".site-diffs-link").classList.contains("active")).toBe(false);
-        expect(document.querySelector(".site-diffs-link").hasAttribute("aria-current")).toBe(false);
-        expect(document.querySelector(".site-params-link").classList.contains("active")).toBe(false);
-        expect(document.querySelector(".site-params-link").hasAttribute("aria-current")).toBe(false);
     });
 
     it("marks archive top nav link as active when archive view is selected", () => {
@@ -384,7 +357,6 @@ describe("app unit behavior", () => {
             <nav>
                 <a class="site-welcome-link site-view-toggle-link" href="./"></a>
                 <a class="site-dashboard-link site-view-toggle-link" href="?view=dashboard"></a>
-                <a class="site-tests-link site-view-toggle-link" href="?view=tests"></a>
                 <a class="site-archive-link site-view-toggle-link" href="?view=archive"></a>
             </nav>
         `;
@@ -394,7 +366,6 @@ describe("app unit behavior", () => {
 
         expect(archiveLink.classList.contains("active")).toBe(true);
         expect(archiveLink.getAttribute("aria-current")).toBe("page");
-        expect(document.querySelector(".site-tests-link").classList.contains("active")).toBe(false);
         expect(document.querySelector(".site-welcome-link").classList.contains("active")).toBe(false);
         expect(document.querySelector(".site-dashboard-link").classList.contains("active")).toBe(false);
     });
@@ -4486,7 +4457,7 @@ describe("diff modal interactions", () => {
 describe("initLayoutToggle", () => {
     beforeEach(() => {
         document.body.innerHTML = '<div id="layout-bar"></div><div id="runs"></div>';
-        window.history.replaceState(null, "", "/?view=tests&dandiset=001697");
+        window.history.replaceState(null, "", "/?view=archive&dandiset=001697");
     });
 
     it("updates URL layout query param while preserving other URL state", () => {
@@ -4496,7 +4467,7 @@ describe("initLayoutToggle", () => {
 
         const params = new URLSearchParams(window.location.search);
         expect(params.get("layout")).toBe("flat");
-        expect(params.get("view")).toBe("tests");
+        expect(params.get("view")).toBe("archive");
         expect(params.get("dandiset")).toBe("001697");
         expect(localStorage.getItem("layoutMode")).toBe("flat");
     });
@@ -4509,7 +4480,7 @@ describe("initLayoutToggle", () => {
 
         const params = new URLSearchParams(window.location.search);
         expect(params.get("sort")).toBe("dandiset_id");
-        expect(params.get("view")).toBe("tests");
+        expect(params.get("view")).toBe("archive");
         expect(params.get("dandiset")).toBe("001697");
         expect(localStorage.getItem("sortMode")).toBe("dandiset_id");
     });
@@ -4520,7 +4491,7 @@ describe("initLayoutToggle", () => {
 
         const params = new URLSearchParams(window.location.search);
         expect(params.get("sortDir")).toBe("asc");
-        expect(params.get("view")).toBe("tests");
+        expect(params.get("view")).toBe("archive");
         expect(params.get("dandiset")).toBe("001697");
         expect(localStorage.getItem("sortDirection")).toBe("asc");
     });
@@ -6363,12 +6334,6 @@ describe("common issue summary card", () => {
 
     it.each([
         ["a main queue job", { source: "main", jobId: "job-1" }, "dashboard", { jobId: "job-1" }],
-        [
-            "a job of a test Dandiset",
-            { source: "main", dandisetId: "001849", jobId: "job-1" },
-            "tests",
-            { jobId: "job-1" },
-        ],
         ["an archived job", { source: "archive", jobId: "job-1" }, "archive", { jobId: "job-1" }],
         [
             "a run without a job ID, by its session",
