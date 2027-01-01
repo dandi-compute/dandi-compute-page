@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.18.1";
+const APP_VERSION = "1.18.2";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -379,9 +379,10 @@ function deriveFlagStatus(run) {
 // everything derivable synchronously from the entry's output_paths map
 // (visualization images, log-file listing). The trace-refined status,
 // failureStep, tasks, provenance, QC, and viz links arrive later via the
-// hydration passes. failureStep stays null (= "not yet known") rather than
-// defaulting to "other" so failure-step filters never transiently over-match
-// before hydration.
+// hydration passes. A trace-aware table already settled its failed jobs, so one
+// it names no failed step for counts as "other" at once. Without such a table
+// failureStep stays null (= "not yet known"), so failure-step filters never
+// transiently over-match before hydration.
 //
 // statusProvisional marks runs whose displayed status glyph could still change
 // once the trace lands: a run with output counts as "success" from flags alone,
@@ -389,10 +390,11 @@ function deriveFlagStatus(run) {
 // authoritative upstream status) can only gain detail, never flip — their
 // badges are trustworthy immediately.
 function buildInitialRun(run) {
+    const isSettledFailure = isFailedStatus(run.stateStatus);
     return {
         ...run,
         status: deriveFlagStatus(run),
-        failureStep: run.stateFailureStep ?? null,
+        failureStep: run.stateFailureStep ?? (isSettledFailure ? "other" : null),
         memoryRetriedSteps: 0,
         statusProvisional: !run.stateStatus && !!(run.hasOutput && run.hasLogs),
         tasks: [],
