@@ -33,7 +33,7 @@
 
 ### 🐛 Bug Fix
 
-- Counted failed jobs that the jobs table names no failed step for as "other" from the first render, so failure step counts no longer move while traces load. ([#251](https://github.com/dandi-compute/dandi-compute-page/pull/251))
+- Counted failed jobs without a recorded failed step as "other" from the first render, so a `failure:other` search no longer starts empty and fills up as traces load. ([#251](https://github.com/dandi-compute/dandi-compute-page/pull/251))
 - Fixed quality control plots and cards missing for jobs that keep them directly under `derivatives/`, where capsules now write them, instead of under `derivatives/visualization/`. ([#244](https://github.com/dandi-compute/dandi-compute-page/pull/244))
 - Fixed squeue snapshots failing to parse when a pending reason contains spaces, such as `(ReqNodeNotAvail, Reserved for maintenance)`. ([#241](https://github.com/dandi-compute/dandi-compute-page/pull/241))
 - Matched the squeue monitor's always-on submitter job by its new `dc-man` name so the dashboard keeps hiding it and keeps the pending-runner highlight after DANDI Compute's SLURM jobs are renamed to a `dc-` prefix. The former `DANDI-Compute-Submitter` name is still matched so the monitor stays correct while old-named jobs drain. ([#239](https://github.com/dandi-compute/dandi-compute-page/pull/239))
