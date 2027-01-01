@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.18.0";
+const APP_VERSION = "1.18.1";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -6134,16 +6134,43 @@ function runStatusBadge(run) {
     return { className: "status-unknown", label: "? Unknown", title: null };
 }
 
+// A run card's collapsible sections, in display order: what each renders, with
+// its body, by data-section key. Sections the run has nothing for are left out.
+function runSectionRenderers(run) {
+    // Log files present for this run, sourced from the S3 blob map (run.logFiles).
+    const { inlineLogs, buttonLogs } = splitRunLogFiles(run);
+    const renderers = {};
+    if (run.datasetDescription) renderers.provenance = () => renderProvenanceSection(run.datasetDescription);
+    else if (!run.detailsLoaded && run.datasetDescriptionPath)
+        renderers.provenance = () => renderSectionPlaceholder("provenance", "Provenance");
+    if (run.tasks?.length > 0) renderers.trace = () => renderTraceSection(run.tasks);
+    if (run.vizData?.length > 0 || Object.keys(run.vizLinks ?? {}).length > 0)
+        renderers.viz = () => renderVisualizationSection(run.vizData, run.vizLinks);
+    if (run.qualityControl) renderers.qc = () => renderQualityControlSection(run.qualityControl);
+    else if (!run.qcLoaded && runHasQualityControl(run))
+        renderers.qc = () => renderSectionPlaceholder("qc", "Quality Control");
+    if (buttonLogs.length > 0) renderers.logs = () => renderLogSection(run, buttonLogs);
+    if (inlineLogs.length > 0) renderers.reports = () => renderReportSection(run, inlineLogs);
+    return renderers;
+}
+
+// Every section closed, as its heading alone. The bodies hold most of a card's
+// elements, and each report iframe costs the browser a whole document, so
+// putting them in every card made each redraw of the list take about a second.
+// renderLazySectionBody adds a body when its section opens.
+function renderRunSections(run) {
+    return Object.values(runSectionRenderers(run))
+        .map((render) => {
+            const [heading, ...body] = render().split("</summary>");
+            return body.length > 0 ? `${heading}</summary></details>` : heading;
+        })
+        .join("");
+}
+
 function renderRunEntry(run) {
     const { className: sc, label: slbl, title: stitle } = runStatusBadge(run);
 
-    // Log files present for this run, sourced from the S3 blob map (run.logFiles).
-    const { inlineLogs, buttonLogs } = splitRunLogFiles(run);
-    const hasLogs = buttonLogs.length > 0;
-    const hasInline = inlineLogs.length > 0;
-    const hasTasks = run.tasks && run.tasks.length > 0;
     const hasSourceVersions = run.generatedBy && run.generatedBy.length > 0;
-    const hasViz = (run.vizData && run.vizData.length > 0) || (run.vizLinks && Object.keys(run.vizLinks).length > 0);
     const bytes = runByteCount(run);
     const bytesHtml =
         bytes === null
@@ -6165,12 +6192,7 @@ function renderRunEntry(run) {
     </div>
 
     ${hasSourceVersions ? renderSourceVersionsSection(run.generatedBy) : ""}
-    ${run.datasetDescription ? renderProvenanceSection(run.datasetDescription) : !run.detailsLoaded && run.datasetDescriptionPath ? renderSectionPlaceholder("provenance", "Provenance") : ""}
-    ${hasTasks ? renderTraceSection(run.tasks) : ""}
-    ${hasViz ? renderVisualizationSection(run.vizData, run.vizLinks) : ""}
-    ${run.qualityControl ? renderQualityControlSection(run.qualityControl) : !run.qcLoaded && runHasQualityControl(run) ? renderSectionPlaceholder("qc", "Quality Control") : ""}
-    ${hasLogs ? renderLogSection(run, buttonLogs) : ""}
-    ${hasInline ? renderReportSection(run, inlineLogs) : ""}
+    ${renderRunSections(run)}
 </div>`;
 }
 
@@ -8169,12 +8191,7 @@ function renderParamsGroup(paramsProfile, configHash, runs) {
 function renderFlatRunEntry(run) {
     const { className: sc, label: slbl, title: stitle } = runStatusBadge(run);
 
-    const { inlineLogs, buttonLogs } = splitRunLogFiles(run);
-    const hasLogs = buttonLogs.length > 0;
-    const hasInline = inlineLogs.length > 0;
-    const hasTasks = run.tasks && run.tasks.length > 0;
     const hasSourceVersions = run.generatedBy && run.generatedBy.length > 0;
-    const hasViz = (run.vizData && run.vizData.length > 0) || (run.vizLinks && Object.keys(run.vizLinks).length > 0);
     const bytes = runByteCount(run);
     const bytesHtml =
         bytes === null
@@ -8215,12 +8232,7 @@ function renderFlatRunEntry(run) {
     </div>
 
     ${hasSourceVersions ? renderSourceVersionsSection(run.generatedBy) : ""}
-    ${run.datasetDescription ? renderProvenanceSection(run.datasetDescription) : !run.detailsLoaded && run.datasetDescriptionPath ? renderSectionPlaceholder("provenance", "Provenance") : ""}
-    ${hasTasks ? renderTraceSection(run.tasks) : ""}
-    ${hasViz ? renderVisualizationSection(run.vizData, run.vizLinks) : ""}
-    ${run.qualityControl ? renderQualityControlSection(run.qualityControl) : !run.qcLoaded && runHasQualityControl(run) ? renderSectionPlaceholder("qc", "Quality Control") : ""}
-    ${hasLogs ? renderLogSection(run, buttonLogs) : ""}
-    ${hasInline ? renderReportSection(run, inlineLogs) : ""}
+    ${renderRunSections(run)}
 </div>`;
 }
 
@@ -9670,6 +9682,27 @@ function renderLazyGroupBody(details) {
     initInlineHtmlFrames(details);
 }
 
+// Build an opened card section's body from its live run object. Returns whether
+// it added one, which it does once per section element.
+function renderLazySectionBody(details) {
+    if (details.dataset.bodyRendered || !details.classList.contains("run-section")) return false;
+    const runKey = details.closest("[data-run-key]")?.dataset.runKey;
+    const run = _runsInScope.find((r) => r.path === runKey);
+    const render = run && runSectionRenderers(run)[details.dataset.section];
+    if (!render) return false;
+    const tpl = document.createElement("template");
+    tpl.innerHTML = render().trim();
+    const full = tpl.content.firstElementChild;
+    if (!full) return false;
+    details.dataset.bodyRendered = "1";
+    full.querySelector(":scope > summary")?.remove();
+    details.append(...full.childNodes);
+    // From the document down, so that the groups around the card are wired to
+    // re-measure the new frames when they reopen.
+    if (details.isConnected && details.querySelector("iframe[data-srcdoc-url]")) initInlineHtmlFrames();
+    return true;
+}
+
 function initHydrationPromotion() {
     const runsEl = document.getElementById("runs");
     if (!runsEl || runsEl.dataset.hydrationInit) return;
@@ -9700,6 +9733,7 @@ function initHydrationPromotion() {
                 return;
             }
             if (!details.open) return;
+            renderLazySectionBody(details);
             const card = details.closest("[data-run-key]");
             // A card section opened: full promotion, including detail + QC.
             if (card) prioritizeRun(card.dataset.runKey, { reveal: true });
@@ -9734,8 +9768,12 @@ function updateRunCard(run) {
     tpl.innerHTML = (_layoutMode === "flat" ? renderFlatRunEntry(run) : renderRunEntry(run)).trim();
     const fresh = tpl.content.firstElementChild;
     if (!fresh) return;
+    // Document order, so a section has its body before the stages nested in it.
     for (const openDetails of old.querySelectorAll("details[data-section][open]")) {
-        fresh.querySelector(`details[data-section="${openDetails.dataset.section}"]`)?.setAttribute("open", "");
+        const details = fresh.querySelector(`details[data-section="${openDetails.dataset.section}"]`);
+        if (!details) continue;
+        details.setAttribute("open", "");
+        renderLazySectionBody(details);
     }
     old.replaceWith(fresh);
     initInlineHtmlFrames(fresh);
@@ -9778,17 +9816,19 @@ function rerenderRunsPreservingState() {
     const scrollX = window.scrollX;
     const scrollY = window.scrollY;
     rerenderRuns();
-    for (const details of runsEl.querySelectorAll("details")) {
+    const restore = (details) => {
         const key = detailsStateKey(details);
-        if (!key) continue;
+        if (!key) return;
         if (openKeys.has(key)) {
             details.setAttribute("open", "");
             renderLazyGroupBody(details); // restored-open groups need their lazy body
+            if (renderLazySectionBody(details)) details.querySelectorAll("details").forEach(restore);
         }
         // Restoring the closed set too keeps autoExpand defaults from popping
         // groups the user explicitly collapsed.
         else if (closedKeys.has(key)) details.removeAttribute("open");
-    }
+    };
+    runsEl.querySelectorAll("details").forEach(restore);
     // Reconcile the expansion registry with what the restore produced (e.g.
     // autoExpand groups the user had explicitly collapsed).
     _openGroupKeys = new Set(
@@ -11092,6 +11132,7 @@ if (typeof module !== "undefined" && module.exports) {
         prioritizeRun,
         startHydration,
         updateRunCard,
+        rerenderRunsPreservingState,
         fetchArchiveState,
         fetchLatestSqueueSnapshot,
         fetchLatestDiskSnapshot,
@@ -11177,6 +11218,7 @@ if (typeof module !== "undefined" && module.exports) {
         renderFilterBanner,
         renderSummary,
         renderFlatList,
+        runSectionRenderers,
         renderQualityControlSection,
         renderQueuePriorities,
         buildParamsCompareEntries,

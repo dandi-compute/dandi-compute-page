@@ -88,6 +88,8 @@ open it in Chromium, and stub the external endpoints at the network boundary.
 - Tree-group bodies render lazily: run cards don't exist in the DOM until their
   group chain is opened (set `.open = true` AND `dispatchEvent(new Event("toggle"))`
   per level). Wait on `details.dandiset-group`, not `.run-entry`, at first paint.
+- Card sections (Logs, Reports, Visualizations, ...) hold only their heading until they are
+  opened, in both layouts. Click the section's `summary` before looking for its content.
 - A single-dandiset fixture auto-expands its group (`autoExpand`), so "clicking to
   open" it actually closes it — check `details.open` before assuming click direction.
 - Run cards live inside collapsed `<details>` groups (tree layout), so Playwright's

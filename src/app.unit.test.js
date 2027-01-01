@@ -121,6 +121,7 @@ const {
     renderQueuePriorities,
     renderRegistryLink,
     renderFlatList,
+    runSectionRenderers,
     renderQualityControlSection,
     renderVisualizationSection,
     runFailureStep,
@@ -2539,10 +2540,10 @@ describe("QC section placeholder before hydration", () => {
                 output_paths: { [`${probe.path}/derivatives/visualization/quality_control.json`]: "abcdef123" },
             },
         ]);
-        const html = renderFlatList([buildInitialRun(run)]);
+        const builtRun = buildInitialRun(run);
 
-        expect(html).toContain('data-section="qc"');
-        expect(html).toContain("Loading quality control");
+        expect(renderFlatList([builtRun])).toContain('data-section="qc"');
+        expect(runSectionRenderers(builtRun).qc()).toContain("Loading quality control");
     });
 
     it("renders no QC section for runs without a quality_control.json artifact", () => {
@@ -2560,10 +2561,10 @@ describe("QC section placeholder before hydration", () => {
                 dataset_description_path: { [`${probe.path}/dataset_description.json`]: "abcdef789" },
             },
         ]);
-        const html = renderFlatList([buildInitialRun(run)]);
+        const builtRun = buildInitialRun(run);
 
-        expect(html).toContain('data-section="provenance"');
-        expect(html).toContain("Loading provenance");
+        expect(renderFlatList([builtRun])).toContain('data-section="provenance"');
+        expect(runSectionRenderers(builtRun).provenance()).toContain("Loading provenance");
     });
 
     it("renders no Provenance section for runs without a dataset_description.json artifact", () => {
@@ -3312,7 +3313,7 @@ describe("renderFlatList", () => {
                 [`${baseRun.path}/logs/job-14240507_slurm.log`]: "abcdef123456",
             },
         };
-        const html = renderFlatList([run]);
+        const html = runSectionRenderers(run).logs();
         expect(html).toContain("SLURM Job Log");
         expect(html).toContain('data-log-url="https://dandiarchive.s3.amazonaws.com/blobs/abc/def/abcdef123456"');
     });
@@ -3326,7 +3327,7 @@ describe("renderFlatList", () => {
                 [`${baseRun.path}/logs/job-14240507_slurm.log`]: "abcdef123456",
             },
         };
-        const html = renderFlatList([run]);
+        const html = runSectionRenderers(run).logs();
         expect(html).toContain("SLURM Job Log");
         expect(html).toContain('data-log-url="https://dandiarchive.s3.amazonaws.com/blobs/abc/def/abcdef123456"');
         expect(html).not.toContain("Nextflow Log");
@@ -3341,7 +3342,7 @@ describe("renderFlatList", () => {
                 [`${baseRun.path}/logs/nextflow.log`]: "abcdef123456",
             },
         };
-        const html = renderFlatList([run]);
+        const html = runSectionRenderers(run).logs();
         expect(html).toContain("Nextflow Log");
         expect(html).toContain('data-log-url="https://dandiarchive.s3.amazonaws.com/blobs/abc/def/abcdef123456"');
         expect(html).not.toContain("SLURM Job Log");
