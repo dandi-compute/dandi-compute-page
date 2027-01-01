@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.16.0";
+const APP_VERSION = "1.17.0";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -218,6 +218,7 @@ function parseFilter(search = window.location.search) {
         assetSize: params.get("assetSize") ?? null,
         failureStep: params.get("failureStep") ?? null,
         status: params.get("status") ?? null,
+        jobId: params.get("job") ?? null,
         // Common Issues page only: which queue state the failed jobs come from
         // ("main" | "archive"; null = both).
         source: params.get("source") ?? null,
@@ -349,6 +350,7 @@ function isFilterActive(filter) {
         filter.assetSize ||
         filter.failureStep ||
         filter.status ||
+        filter.jobId ||
         filter.source ||
         filter.text?.trim()
     );
@@ -432,9 +434,13 @@ function markPendingReruns(runs) {
 }
 
 // Job capsules are identified by their job id. Runs from before job ids were
-// introduced carry an attempt number instead.
+// introduced carry an attempt number instead. The id links to the job alone,
+// dropping the current search, so its address can be shared.
 function runIdentityLabel(run) {
-    if (run.jobId) return `Job&nbsp;${e(String(run.jobId))}`;
+    if (run.jobId) {
+        const href = narrowUrl({ job: run.jobId });
+        return `<a class="run-job-link" href="${e(href)}" title="Link to this job">Job&nbsp;${e(String(run.jobId))}</a>`;
+    }
     return `Attempt&nbsp;${e(String(run.attempt))}`;
 }
 
@@ -479,6 +485,7 @@ function applyFilter(runs, filter) {
         if (filter.dandisetId && r.dandisetId !== filter.dandisetId) return false;
         if (filter.subject && r.subject !== filter.subject) return false;
         if (filter.session && r.session !== filter.session) return false;
+        if (filter.jobId && r.jobId !== filter.jobId) return false;
         if (filter.pipeline && pipelineDisplayName(r.pipelineName) !== pipelineDisplayName(filter.pipeline))
             return false;
         if (filter.pipelineVersion && !matchesVersionFilter(r.pipelineVersion, filter.pipelineVersion)) return false;
@@ -533,6 +540,7 @@ function narrowUrl(params, view = _viewMode) {
     if (params.failureStep) sp.set("failureStep", params.failureStep);
     if (params.status) sp.set("status", params.status);
     if (params.source) sp.set("source", params.source);
+    if (params.job) sp.set("job", params.job);
     if (params.text?.trim()) sp.set("q", params.text.trim());
     const qs = sp.toString();
     return qs ? `?${qs}` : "./";
@@ -641,6 +649,7 @@ function filterNarrowParams(filter, omit = []) {
         failureStep: filter.failureStep,
         status: filter.status,
         source: filter.source,
+        job: filter.jobId,
         text: filter.text,
     };
     for (const key of omit) delete all[key];
@@ -801,6 +810,15 @@ const SEARCH_FILTERS = [
     },
     { key: "subject", field: "subject", param: "subject", description: "Subject", values: (run) => [run.subject] },
     { key: "session", field: "session", param: "session", description: "Session", values: (run) => [run.session] },
+    {
+        key: "job",
+        field: "jobId",
+        param: "job",
+        description: "Job ID",
+        values: (run) => [run.jobId],
+        // IDs start with a date (job-YYMMDD…), so this lists the newest first.
+        order: (a, b) => FILTER_VALUE_COLLATOR.compare(b, a),
+    },
     {
         key: "pipeline",
         field: "pipeline",
@@ -977,12 +995,14 @@ function editDistance(a, b) {
     return previous[b.length];
 }
 
-// The key a mistyped one most likely meant, if any is close.
+// The key a mistyped one most likely meant, if any is close. Two edits would
+// turn many unrelated words (doi, nwb) into a three-letter key, so those get one.
 function closestSearchFilter(key, viewMode = _viewMode) {
     const ranked = searchFiltersForView(viewMode)
         .map((def) => ({ def, distance: editDistance(key, def.key) }))
+        .filter(({ def, distance }) => distance <= Math.min(2, def.key.length - 2))
         .sort((a, b) => a.distance - b.distance);
-    return ranked.length > 0 && ranked[0].distance <= 2 ? ranked[0].def : undefined;
+    return ranked[0]?.def;
 }
 
 // The narrowUrl() params a search's terms stand for, and descriptions of any
@@ -1608,7 +1628,7 @@ function renderRerunTag(run) {
     const { jobId, stalled } = run.pendingRerun;
     const state = stalled ? "stalled" : "pending";
     const title = `Show ${jobId}, a later job for this recording that hasn't finished`;
-    return `<a class="run-tag run-tag-rerun" href="${e(narrowUrl({ text: jobId }))}" title="${e(title)}"><span class="run-tag-key">rerun</span><span class="run-tag-value">${state}</span></a>`;
+    return `<a class="run-tag run-tag-rerun" href="${e(narrowUrl({ job: jobId }))}" title="${e(title)}"><span class="run-tag-key">rerun</span><span class="run-tag-value">${state}</span></a>`;
 }
 
 // A failed job whose last attempt at a step ran out of memory links to the
@@ -8365,13 +8385,36 @@ function makeImageViewerObjectUrl(url, label) {
     return makeObjectUrl([viewerHtml], "text/html");
 }
 
+// Ctrl+A, or Cmd+A on macOS. A keyboard layout with no Latin "a", such as a
+// Cyrillic one, is matched by the key's position instead.
+function isSelectAllShortcut(evt) {
+    if (!(evt.ctrlKey || evt.metaKey) || evt.altKey || evt.shiftKey) return false;
+    const key = evt.key.toLowerCase();
+    const isLatinLetter = /^[a-z]$/.test(key);
+    const isSelectAll = key === "a" || (!isLatinLetter && evt.code === "KeyA");
+    return isSelectAll;
+}
+
+// Selects the open modal's content in place of the whole page behind it. A
+// field left focused behind the modal loses focus, so that copying takes the
+// modal's selection.
+function selectModalContent(evt) {
+    const field =
+        evt.target instanceof Element ? evt.target.closest("input, textarea, select, [contenteditable]") : null;
+    evt.preventDefault();
+    field?.blur();
+    window.getSelection().selectAllChildren(document.getElementById("log-modal-body"));
+}
+
 function initModal() {
     document.getElementById("log-modal-close").addEventListener("click", closeLogModal);
     document.getElementById("log-modal").addEventListener("click", (evt) => {
         if (evt.target === document.getElementById("log-modal")) closeLogModal();
     });
     document.addEventListener("keydown", (evt) => {
-        if (evt.key === "Escape" && !document.getElementById("log-modal").hidden) closeLogModal();
+        if (document.getElementById("log-modal").hidden) return;
+        if (evt.key === "Escape") closeLogModal();
+        else if (isSelectAllShortcut(evt)) selectModalContent(evt);
     });
 
     document.getElementById("runs").addEventListener("click", (evt) => {
@@ -9198,6 +9241,17 @@ function showError(msg) {
     el.innerHTML = `<p class="error-icon">⚠</p><p>${e(msg)}</p>`;
 }
 
+// Failed jobs get moved from the main queue to the archive, so a job's
+// dashboard link can outlive its place there. Points at the archive for a job
+// the dashboard doesn't have.
+function renderArchivedJobHint() {
+    const { jobId } = parseFilter();
+    if (!jobId || parseViewMode() !== "dashboard") return "";
+    if (_runsInScope.some((run) => run.jobId === jobId)) return "";
+    const href = narrowUrl({ job: jobId }, "archive");
+    return ` The job may have been archived, so <a class="runs-empty-link" href="${e(href)}">look for it on the Archived Runs page</a>.`;
+}
+
 // No job matches the applied search: say so where the job cards would be,
 // without the (all-zero) summary or the layout bar.
 function showNoMatches() {
@@ -9206,7 +9260,7 @@ function showNoMatches() {
     document.getElementById("summary").style.display = "none";
     document.getElementById("layout-bar").style.display = "none";
     const runs = document.getElementById("runs");
-    runs.innerHTML = `<p class="runs-empty">No jobs match this search.</p>`;
+    runs.innerHTML = `<p class="runs-empty">No jobs match this search.${renderArchivedJobHint()}</p>`;
     runs.style.display = "";
 }
 
@@ -9918,6 +9972,9 @@ function initInPageFilterNavigation() {
             const url = new URL(anchor.getAttribute("href"), window.location.href);
             if (!isInPageFilterUrl(url)) return;
             evt.preventDefault();
+            // A link can lead to the jobs already shown, which adds no history
+            // entry (as in a browser), so Back still leaves them.
+            if (filterStateKey(parseFilter(url.search)) === _activeFilterKey) return;
             window.history.pushState(null, "", `${url.pathname}${url.search}`);
             handleInPageFilterUrlChange();
         },
@@ -10323,15 +10380,16 @@ function formatIssueDate(value) {
     return Number.isNaN(date.getTime()) ? String(value).slice(0, 10) : date.toISOString().slice(0, 10);
 }
 
-// Link to the job's run on the dashboard/archive page, narrowed to its session.
+// Link to the job on the dashboard, tests, or archive page. A run without a job
+// id is narrowed to its session instead.
 function issueRunHref(run) {
-    const sp = new URLSearchParams();
-    sp.set("view", run.source === "archive" ? "archive" : "dashboard");
+    const queueView = TEST_DANDISETS.has(run.dandisetId) ? "tests" : "dashboard";
+    const view = run.source === "archive" ? "archive" : queueView;
+    const params = run.jobId
+        ? { job: run.jobId }
+        : { dandiset: run.dandisetId, subject: run.subject, session: run.session, status: "failed" };
+    const sp = new URLSearchParams(narrowUrl(params, view));
     sp.set("layout", "flat");
-    if (run.dandisetId) sp.set("dandiset", run.dandisetId);
-    if (run.subject) sp.set("subject", run.subject);
-    if (run.session) sp.set("session", run.session);
-    sp.set("status", "failed");
     return `?${sp.toString()}`;
 }
 
@@ -10797,7 +10855,9 @@ function renderRunIssueBody(run, groups) {
     }
     const scannedTotal = groups.reduce((sum, g) => sum + g.count, 0);
     const provisional = !scan.done;
-    const card = renderIssueGroup(group, provisional ? null : index + 1, scannedTotal, real[0].count, parseFilter(), {
+    // The group spans the whole queue, so its chips must not stay on one job.
+    const chipFilter = { ...parseFilter(), jobId: null };
+    const card = renderIssueGroup(group, provisional ? null : index + 1, scannedTotal, real[0].count, chipFilter, {
         embedded: true,
         provisional,
     });
