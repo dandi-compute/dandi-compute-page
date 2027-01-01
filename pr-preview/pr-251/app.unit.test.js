@@ -1685,6 +1685,18 @@ describe("fetchQueueState", () => {
         expect(initial.failureStep).toBe(expected);
     });
 
+    it("leaves an older table's failed step for the trace to settle", async () => {
+        installQueueTablesFetch({
+            dandisetId: "001697",
+            jobsTsv: makeJobsTsv([{ ...SAMPLE_JOB, status: "failed" }]),
+            pathsTsv: makePathsTsv(SAMPLE_PATHS),
+        });
+
+        const initial = buildInitialRun(parseQueueEntries(await fetchQueueState())[0]);
+
+        expect([initial.status, initial.failureStep]).toEqual(["failed", null]);
+    });
+
     it("leaves an older table's successful status for the trace to settle", async () => {
         installQueueTablesFetch({
             dandisetId: "001697",
