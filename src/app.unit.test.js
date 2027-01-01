@@ -550,6 +550,17 @@ describe("app unit behavior", () => {
         expect(runFailureStep({ status: "failed", tasks })).toBe(expectedStep);
     });
 
+    it("treats a partial success as a failure with a status of its own", () => {
+        const partial = { status: "partial", failureStep: "post-processing" };
+        const failed = { status: "failed", failureStep: "post-processing" };
+        const runs = [partial, failed, { status: "success" }];
+
+        expect(applyFilter(runs, { status: "partial" })).toEqual([partial]);
+        expect(applyFilter(runs, { status: "failed" })).toEqual([failed]);
+        expect(applyFilter(runs, { failureStep: "post-processing" })).toEqual([partial, failed]);
+        expect(runStatusBadge(partial)).toMatchObject({ className: "status-partial", label: "≈ Partial" });
+    });
+
     it("filters runs by the out-of-memory failure category", () => {
         const runs = [
             { status: "failed", failureStep: "out-of-memory", id: 1 },
@@ -1637,6 +1648,7 @@ describe("fetchQueueState", () => {
         ["failed", "quality_control (quality-control)", "failed", "other"],
         ["failed", "preprocessing (pre-processing),quality_control", "failed", "pre-processing"],
         ["failed", "", "failed", null],
+        ["partial_success", "quality_control (quality-control)", "partial", "other"],
         ["pending", "", "queued", null],
         ["stalled", "", "running", null],
         ["unknown", "", null, null],
@@ -1656,6 +1668,30 @@ describe("fetchQueueState", () => {
             expect([run.stateStatus, run.stateFailureStep]).toEqual([stateStatus, stateFailureStep]);
         }
     );
+
+    it.each([
+        ["without outputs", "logs/intermediate/nwb/a.nwb", false],
+        ["with outputs", "derivatives/nwb/a.nwb", true],
+    ])("reads a partial success %s", async (_label, relativePath, expectedHasOutput) => {
+        installQueueTablesFetch({
+            dandisetId: "001697",
+            jobsTsv: makeTsv(TRACE_AWARE_JOBS_TSV_FIELD_NAMES, [
+                { ...SAMPLE_JOB, status: "partial_success", failure_step: "quality_control" },
+            ]),
+            pathsTsv: makePathsTsv([
+                {
+                    job_id: SAMPLE_JOB.job_id,
+                    path: `${CAPSULE_DIRECTORY}/dataset_description.json`,
+                    content_id: "dd-blob",
+                },
+                { job_id: SAMPLE_JOB.job_id, path: `${CAPSULE_DIRECTORY}/${relativePath}`, content_id: "kept" },
+            ]),
+        });
+
+        const run = buildInitialRun(parseQueueEntries(await fetchQueueState())[0]);
+
+        expect([run.status, run.failureStep, run.hasOutput]).toEqual(["partial", "other", expectedHasOutput]);
+    });
 
     it("settles a trace-aware table's status at first render", async () => {
         installQueueTablesFetch({
