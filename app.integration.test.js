@@ -263,7 +263,7 @@ describe("app integration behavior", () => {
         expect(document.getElementById("summary").innerHTML).toContain("2.5 TB");
     });
 
-    it("renders clickable success and failed summary counters that apply status filtering", () => {
+    it("renders clickable success, partial and failed summary counters that apply status filtering", () => {
         window.history.replaceState(
             null,
             "",
@@ -271,6 +271,7 @@ describe("app integration behavior", () => {
         );
         renderSummary([
             { status: "success", assetSizeBytes: 100 },
+            { status: "partial", assetSizeBytes: 150 },
             { status: "failed", assetSizeBytes: 200 },
         ]);
 
@@ -279,8 +280,16 @@ describe("app integration behavior", () => {
             'class="stat-item stat-success" href="?layout=flat&amp;sort=created_at&amp;sortDir=desc&amp;dandiset=001697&amp;status=success"'
         );
         expect(summaryHtml).toContain(
+            'class="stat-item stat-partial" href="?layout=flat&amp;sort=created_at&amp;sortDir=desc&amp;dandiset=001697&amp;failureStep=pre-processing&amp;status=partial"'
+        );
+        expect(summaryHtml).toContain(
             'class="stat-item stat-failed" href="?layout=flat&amp;sort=created_at&amp;sortDir=desc&amp;dandiset=001697&amp;failureStep=pre-processing&amp;status=failed"'
         );
+    });
+
+    it("leaves the partial counter out when there are none", () => {
+        renderSummary([{ status: "success" }, { status: "failed" }]);
+        expect(document.querySelector("#summary .stat-partial")).toBeNull();
     });
 
     it("shows only the diff content region on the diff page", () => {
@@ -339,6 +348,7 @@ describe("app integration behavior", () => {
         const runs = [
             { status: "failed", dandisetId: "001697", subject: "sub-1", session: "ses-1", pipelineVersion: "v1" },
             { status: "success", dandisetId: "001697", subject: "sub-2", session: "ses-2", pipelineVersion: "v1" },
+            { status: "partial", dandisetId: "001697", subject: "sub-3", session: "ses-3", pipelineVersion: "v1" },
         ];
         renderFilterBanner(parseFilter(), runs);
 
@@ -346,7 +356,7 @@ describe("app integration behavior", () => {
         expect(banner.querySelector(".run-search-input").value).toBe("status:failed");
         expect(banner.querySelector(".run-search-status").hidden).toBe(true);
         // Status suggestions only offer statuses some job has.
-        expect(suggest("status:")).toEqual(["status:failed", "status:success"]);
+        expect(suggest("status:")).toEqual(["status:failed", "status:partial", "status:success"]);
     });
 
     const SCOPED_RUNS = [
@@ -621,7 +631,7 @@ describe("progressive queue loading", () => {
         entries.forEach((entry, index) => {
             const [run] = parseQueueEntries([entry]);
             const jobId = `job-${String(index).padStart(12, "0")}`;
-            const status = entry.has_output
+            const flagStatus = entry.has_output
                 ? "successful"
                 : entry.has_logs
                   ? "failed"
@@ -640,7 +650,8 @@ describe("progressive queue loading", () => {
                 codebase: entry.codebase,
                 content_id: entry.content_id,
                 asset_size_bytes: entry.asset_size_bytes,
-                status,
+                status: entry.table_status ?? flagStatus,
+                failure_step: entry.failure_step,
                 created_at: entry.created_at,
             });
             const blobIdsByPath = {
@@ -666,6 +677,8 @@ describe("progressive queue loading", () => {
                     "content_id",
                     "asset_size_bytes",
                     "status",
+                    // Only a trace-aware table has this column.
+                    ...(entries.some((entry) => entry.failure_step != null) ? ["failure_step"] : []),
                     "created_at",
                 ],
                 jobRows
@@ -1098,6 +1111,34 @@ describe("progressive queue loading", () => {
         expect(document.getElementById("summary").style.display).toBe("");
         expect(document.getElementById("layout-bar").style.display).toBe("");
         expect(document.querySelector("#runs .run-entry").className).toContain("status-failed");
+    });
+
+    it.each(["flat", "tree"])("labels and counts partial successes apart in the %s layout", async (layout) => {
+        window.history.replaceState(null, "", `/?view=dashboard&layout=${layout}`);
+        const flags = { has_output: false, has_logs: true };
+        const { entry, urls } = withArtifacts(
+            makeEntry({ ...flags, table_status: "partial_success", failure_step: "preprocessing" }),
+            {
+                trace: newBlobId(),
+            }
+        );
+        seedQueueState([entry, makeEntry({ ...flags, subject: "sub2" })]);
+        installFetch(new Map([[urls.trace, () => new Response(TRACE_FAILED_PRE, { status: 200 })]]));
+
+        await loadQueueData();
+        await hydrationIdle();
+
+        const stat = (name) => document.querySelector(`#summary .stat-${name}`);
+        expect(stat("partial").querySelector(".stat-value").textContent).toBe("1");
+        expect(new URLSearchParams(stat("partial").getAttribute("href")).get("status")).toBe("partial");
+        expect(stat("failed").querySelector(".stat-value").textContent).toBe("1");
+        expect(document.querySelector("#summary").textContent).not.toContain("Unknown");
+        if (layout === "tree") {
+            expect(document.querySelector(".gbadge-partial").textContent).toContain("1");
+            expect(document.querySelector(".gbadge-unknown")).toBeNull();
+        } else {
+            expect(document.querySelector("#runs .status-badge.status-partial").textContent).toBe("≈ Partial");
+        }
     });
 
     describe('the "Hide queued" checkbox', () => {
