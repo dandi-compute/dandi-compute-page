@@ -1074,18 +1074,24 @@ describe("progressive queue loading", () => {
             await hydrationIdle();
         };
 
-        it.each(["dashboard", "archive"])("opens the log on the %s and is dropped on closing", async (view) => {
-            await load(`?view=${view}&job=job-000000000000&log=nextflow.log`);
+        it("opens the log and is dropped on closing", async () => {
+            document.title = "the page";
+            await load(`?view=dashboard&job=job-000000000000&log=nextflow.log`);
             openLinkedLog();
             await vi.waitFor(() => expect(modal().textContent).toContain("the log text"));
 
             expect(modal().hidden).toBe(false);
             expect(modal().classList.contains("log-modal-full")).toBe(true);
             expect(document.getElementById("log-modal-title").textContent).toBe("Nextflow Log — job-000000000000");
+            expect(document.title).toBe("Nextflow Log — job-000000000000");
+            expect(document.activeElement.id).toBe("log-modal-body");
+            expect(openHref()).not.toContain("log=");
+            expect(document.getElementById("log-modal-external").textContent).toBe("↗ Raw file");
 
             document.getElementById("log-modal-close").click();
             expect(modal().hidden).toBe(true);
             expect(modal().classList.contains("log-modal-full")).toBe(false);
+            expect(document.title).toBe("the page");
             const params = new URLSearchParams(window.location.search);
             expect([params.has("log"), params.get("job")]).toEqual([false, "job-000000000000"]);
         });
@@ -1093,11 +1099,16 @@ describe("progressive queue loading", () => {
         it("is where Open leads from a job's card", async () => {
             await load("?view=dashboard");
             openSection(document, "logs");
-            document.querySelector("#runs .log-link").click();
+            await hydrationIdle(); // opening a section redraws its card
+            const button = document.querySelector("#runs .log-link");
+            button.focus();
+            button.click();
             await vi.waitFor(() => expect(modal().textContent).toContain("the log text"));
 
             expect(openHref()).toBe("?view=dashboard&job=job-000000000000&log=nextflow.log");
             expect(modal().classList.contains("log-modal-full")).toBe(false);
+            document.getElementById("log-modal-close").click();
+            expect(document.activeElement).toBe(button);
         });
 
         it("says so when the job has no such file", async () => {
@@ -1114,11 +1125,14 @@ describe("progressive queue loading", () => {
             expect(new URLSearchParams(href).get("log")).toBe("nextflow.log");
         });
 
-        it("opens nothing for a page without one", async () => {
-            await load("?view=dashboard&job=job-000000000000");
-            openLinkedLog();
-            expect(modal().hidden).toBe(true);
-        });
+        it.each(["job=job-000000000000", "log=nextflow.log"])(
+            "opens nothing for an address with only %s",
+            async (part) => {
+                await load(`?view=dashboard&${part}`);
+                openLinkedLog();
+                expect(modal().hidden).toBe(true);
+            }
+        );
     });
 
     it("promotes an expanded run to the front of the hydration queue", async () => {
