@@ -14,6 +14,8 @@ const {
     searchTextToUrl,
     renderSummary,
     setLiveQueue,
+    rerenderRunsPreservingState,
+    updateRunCard,
     showDiffResults,
     showError,
     showLoading,
@@ -31,6 +33,13 @@ beforeEach(() => {
         <div id="runs"></div>
     `;
 });
+
+// Open a card section through the real toggle path.
+function openSection(root, key) {
+    const details = root.querySelector(`details[data-section="${key}"]`);
+    details.open = true;
+    details.dispatchEvent(new Event("toggle"));
+}
 
 describe("app integration behavior", () => {
     // Type `text` into the search bar (caret at its end) and return the terms
@@ -844,7 +853,9 @@ describe("progressive queue loading", () => {
         });
 
         it("strikes retried attempts out of the step table", async () => {
+            initHydrationPromotion();
             const card = await loadWithTrace(TRACE_MEMORY_RETRIED);
+            openSection(card, "trace");
             const retriedRows = card.querySelectorAll('details[data-section="trace"] tr.trace-row-retried');
             expect([...retriedRows].map((row) => row.querySelector(".task-note").textContent)).toEqual([
                 "out of memory, retried",
@@ -936,6 +947,81 @@ describe("progressive queue loading", () => {
         expect(after.querySelector('details[data-section="viz"]').open).toBe(true); // preserved
         expect(after.dataset.runKey).toBe(before.dataset.runKey);
         expect(document.querySelector("#summary .stat-failed .stat-value").textContent.trim()).toBe("1");
+    });
+
+    describe("card section bodies", () => {
+        const QC = JSON.stringify({ metrics: [{ name: "drift", stage: "pre" }] });
+        const sections = () => [...document.querySelectorAll("#runs details.run-section")];
+        const section = (key) => document.querySelector(`#runs details[data-section="${key}"]`);
+        const load = async (layout) => {
+            window.history.replaceState(null, "", `/?layout=${layout}`);
+            const { entry, urls } = withArtifacts(makeEntry(), {
+                trace: newBlobId(),
+                png: newBlobId(),
+                qc: newBlobId(),
+            });
+            entry.output_paths[`${parseQueueEntries([entry])[0].path}/logs/report.html`] = newBlobId();
+            seedQueueState([entry]);
+            installFetch(
+                new Map([
+                    [urls.trace, () => new Response(TRACE_OK, { status: 200 })],
+                    [urls.qc, () => new Response(QC, { status: 200 })],
+                ])
+            );
+            initHydrationPromotion();
+            await loadQueueData();
+            await hydrationIdle();
+            if (layout === "tree") {
+                for (let group; (group = document.querySelector("#runs details[data-group-key]:not([open])")); ) {
+                    group.open = true;
+                    group.dispatchEvent(new Event("toggle"));
+                }
+            }
+        };
+
+        it.each(["flat", "tree"])("are left out until their section opens in the %s layout", async (layout) => {
+            await load(layout);
+            expect(sections().map((el) => el.dataset.section)).toEqual([
+                "provenance",
+                "trace",
+                "viz",
+                "qc",
+                "logs",
+                "reports",
+            ]);
+            expect(sections().map((el) => el.children.length)).toEqual([1, 1, 1, 1, 1, 1]);
+            expect(document.querySelectorAll("#runs iframe, #runs .viz-img")).toHaveLength(0);
+
+            openSection(document, "viz");
+            expect(section("viz").querySelectorAll(".viz-img")).toHaveLength(1);
+            expect(section("trace").children).toHaveLength(1);
+        });
+
+        it("are added once, however often the section is toggled", async () => {
+            await load("flat");
+            for (let i = 0; i < 3; i++) openSection(document, "viz");
+            expect(section("viz").querySelectorAll(":scope > summary")).toHaveLength(1);
+            expect(section("viz").querySelectorAll(".viz-img")).toHaveLength(1);
+        });
+
+        it.each([
+            ["the whole list", rerenderRunsPreservingState],
+            ["the one card", () => updateRunCard(getRunsInScope()[0])],
+        ])("stay open, with their nested sections, when %s is redrawn", async (_label, redraw) => {
+            await load("flat");
+            openSection(document, "qc");
+            await hydrationIdle();
+            openSection(document, "qc-stage-pre");
+            const before = section("qc");
+
+            redraw();
+
+            expect(section("qc")).not.toBe(before);
+            expect(section("qc").open).toBe(true);
+            expect(section("qc-stage-pre").open).toBe(true);
+            expect(section("qc-stage-pre").textContent).toContain("drift");
+            expect(section("viz").children).toHaveLength(1);
+        });
     });
 
     it("promotes an expanded run to the front of the hydration queue", async () => {
@@ -1288,11 +1374,11 @@ describe("progressive queue loading", () => {
         expect(blobRequests()).not.toContain(urls.qc);
         const placeholder = document.querySelector('details[data-section="qc"]');
         expect(placeholder).not.toBeNull();
-        expect(placeholder.textContent).toContain("Loading quality control");
 
         // Expand the QC placeholder itself through the real toggle path.
         placeholder.open = true;
         placeholder.dispatchEvent(new Event("toggle"));
+        expect(placeholder.textContent).toContain("Loading quality control");
         await hydrationIdle();
 
         expect(blobRequests()).toContain(urls.qc);
@@ -1345,26 +1431,34 @@ describe("progressive queue loading", () => {
                 ])
             );
 
+            initHydrationPromotion();
             await loadQueueData();
             await hydrationIdle();
 
-            // The Reports section rendered an iframe shell, but the (potentially
-            // multi-MB) report content must not have been fetched yet.
-            const iframe = document.querySelector("iframe[data-srcdoc-url]");
-            expect(iframe).not.toBeNull();
+            // Neither the iframe nor its (potentially multi-MB) content exists yet.
+            expect(document.querySelector("#runs iframe")).toBeNull();
             expect(blobRequests()).not.toContain(reportUrl);
-            expect(iframe.getAttribute("srcdoc")).toBeNull();
 
             // Reveal the Reports section through the real toggle path.
             const section = document.querySelector('details[data-section="reports"]');
             section.open = true;
             section.dispatchEvent(new Event("toggle"));
+            const iframe = section.querySelector("iframe[data-srcdoc-url]");
             await new Promise((r) => setTimeout(r, 0)); // rAF stub tick
             await new Promise((r) => setTimeout(r, 0)); // fetch + patch settle
             await new Promise((r) => setTimeout(r, 0));
 
             expect(blobRequests()).toContain(reportUrl);
             expect(iframe.getAttribute("srcdoc")).toContain("report row");
+
+            // Reopening asks the report for its height again.
+            const postMessage = vi.spyOn(iframe.contentWindow, "postMessage");
+            section.open = false;
+            section.dispatchEvent(new Event("toggle"));
+            section.open = true;
+            section.dispatchEvent(new Event("toggle"));
+            await new Promise((r) => setTimeout(r, 5)); // rAF stub tick
+            expect(postMessage).toHaveBeenCalledWith({ type: "requestHeight" }, "*");
         } finally {
             global.requestAnimationFrame = rafOriginal;
         }
@@ -2223,7 +2317,13 @@ describe("common issues page", () => {
         it("reads no logs until a failed job's Logs section is opened", async () => {
             expect(logFetches()).toBe(0);
             expect(document.querySelectorAll(".run-issue")).toHaveLength(0);
-            expect(cardFor("d").querySelector(".run-issue-slot")).toBeNull();
+        });
+
+        it("gives a successful job's Logs section no slot and reads no logs for it", async () => {
+            const card = await openLogs("d");
+            expect(card.querySelector(".log-link")).not.toBeNull();
+            expect(card.querySelector(".run-issue-slot")).toBeNull();
+            expect(logFetches()).toBe(0);
         });
 
         it("shows the shared group's summary card, linked to the Common Issues page", async () => {
@@ -2246,7 +2346,9 @@ describe("common issues page", () => {
                 issue: "ValueError: No spikes detected (<n> found)",
             });
             // The peer's card picked up the same group from the shared scan.
-            expect(cardFor("b").querySelector(".run-issue .issue-count-value").textContent).toBe("2");
+            const peer = await openLogs("b");
+            expect(peer.querySelector(".run-issue .issue-count-value").textContent).toBe("2");
+            expect(logFetches()).toBe(3);
         });
 
         it("links the card's chips past the one job a page shows", async () => {
