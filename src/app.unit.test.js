@@ -1669,6 +1669,22 @@ describe("fetchQueueState", () => {
         expect([initial.status, initial.statusProvisional]).toEqual(["success", false]);
     });
 
+    it.each([
+        ["without a failed step as other", "failed", "", "other"],
+        ["with a failed step as that step", "failed", "preprocessing", "pre-processing"],
+        ["that succeeded without a failure step", "successful", "", null],
+    ])("counts a trace-aware table's job %s at first render", async (_label, status, failureStep, expected) => {
+        installQueueTablesFetch({
+            dandisetId: "001697",
+            jobsTsv: makeTsv(TRACE_AWARE_JOBS_TSV_FIELD_NAMES, [{ ...SAMPLE_JOB, status, failure_step: failureStep }]),
+            pathsTsv: makePathsTsv(SAMPLE_PATHS),
+        });
+
+        const initial = buildInitialRun(parseQueueEntries(await fetchQueueState())[0]);
+
+        expect(initial.failureStep).toBe(expected);
+    });
+
     it("leaves an older table's successful status for the trace to settle", async () => {
         installQueueTablesFetch({
             dandisetId: "001697",
