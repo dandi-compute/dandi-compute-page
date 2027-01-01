@@ -3176,6 +3176,23 @@ a.prov-hash-link:hover {
     margin-left: 6px;
 }
 
+.layout-hide-queued {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--color-text-secondary);
+    cursor: pointer;
+    font-size: 0.82em;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.layout-hide-queued input {
+    accent-color: var(--color-accent);
+    cursor: pointer;
+    margin: 0;
+}
+
 .layout-btn:hover {
     color: var(--color-accent);
     border-color: var(--color-accent);
