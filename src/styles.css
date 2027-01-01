@@ -12,6 +12,8 @@
     --color-accent-subtle: rgba(83, 168, 182, 0.08);
     --color-success: #4caf82;
     --color-success-bg: rgba(76, 175, 130, 0.1);
+    --color-partial: #c29a1f;
+    --color-partial-bg: rgba(194, 154, 31, 0.1);
     --color-failed: #e05c5c;
     --color-failed-bg: rgba(224, 92, 92, 0.1);
 
@@ -39,6 +41,7 @@
     --color-accent-hover: #3d8a97;
     --color-accent-subtle: rgba(83, 168, 182, 0.1);
     --color-success-bg: rgba(76, 175, 130, 0.08);
+    --color-partial-bg: rgba(194, 154, 31, 0.08);
     --color-failed-bg: rgba(224, 92, 92, 0.08);
 
     --color-queued-bg: rgba(83, 168, 182, 0.08);
@@ -1302,6 +1305,9 @@ a.qp-asset-link:hover {
 .stat-success .stat-value {
     color: var(--color-success);
 }
+.stat-partial .stat-value {
+    color: var(--color-partial);
+}
 .stat-failed .stat-value {
     color: var(--color-failed);
 }
@@ -1333,6 +1339,9 @@ a.qp-asset-link:hover {
 
 .run-card.status-success {
     border-left-color: var(--color-success);
+}
+.run-card.status-partial {
+    border-left-color: var(--color-partial);
 }
 .run-card.status-failed {
     border-left-color: var(--color-failed);
@@ -1370,6 +1379,10 @@ a.qp-asset-link:hover {
 .status-badge.status-success {
     background: var(--color-success-bg);
     color: var(--color-success);
+}
+.status-badge.status-partial {
+    background: var(--color-partial-bg);
+    color: var(--color-partial);
 }
 .status-badge.status-failed {
     background: var(--color-failed-bg);
@@ -2322,6 +2335,10 @@ details[open] > .params-summary::before {
     background: var(--color-success-bg);
     color: var(--color-success);
 }
+.gbadge-partial {
+    background: var(--color-partial-bg);
+    color: var(--color-partial);
+}
 .gbadge-failed {
     background: var(--color-failed-bg);
     color: var(--color-failed);
@@ -2382,6 +2399,9 @@ details[open] > .params-summary::before {
 
 .run-entry.status-success {
     border-left-color: var(--color-success);
+}
+.run-entry.status-partial {
+    border-left-color: var(--color-partial);
 }
 .run-entry.status-failed {
     border-left-color: var(--color-failed);

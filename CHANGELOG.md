@@ -4,6 +4,7 @@
 
 ### 🚀 Enhancement
 
+- Gave partial successes, which failed but kept their spike sorting output, their own label, count and `status:partial` search. ([#NNN](https://github.com/dandi-compute/dandi-compute-page/pull/NNN))
 - Sped up sorting, filtering and refreshing the job list by building a card's sections, and their report iframes, only when they are opened. ([#249](https://github.com/dandi-compute/dandi-compute-page/pull/249))
 - Added a "Hide queued" checkbox beside the dashboard's Refresh button. It is on by default and kept in the URL as `hideQueued`. ([#245](https://github.com/dandi-compute/dandi-compute-page/pull/245))
 - Removed the Attempt sort option, which ordered nothing since jobs stopped carrying attempt numbers, and listed the newest jobs first by default. ([#245](https://github.com/dandi-compute/dandi-compute-page/pull/245))

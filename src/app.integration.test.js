@@ -621,7 +621,7 @@ describe("progressive queue loading", () => {
         entries.forEach((entry, index) => {
             const [run] = parseQueueEntries([entry]);
             const jobId = `job-${String(index).padStart(12, "0")}`;
-            const status = entry.has_output
+            const flagStatus = entry.has_output
                 ? "successful"
                 : entry.has_logs
                   ? "failed"
@@ -640,7 +640,8 @@ describe("progressive queue loading", () => {
                 codebase: entry.codebase,
                 content_id: entry.content_id,
                 asset_size_bytes: entry.asset_size_bytes,
-                status,
+                status: entry.table_status ?? flagStatus,
+                failure_step: entry.failure_step,
                 created_at: entry.created_at,
             });
             const blobIdsByPath = {
@@ -666,6 +667,8 @@ describe("progressive queue loading", () => {
                     "content_id",
                     "asset_size_bytes",
                     "status",
+                    // Only a trace-aware table has this column.
+                    ...(entries.some((entry) => entry.failure_step != null) ? ["failure_step"] : []),
                     "created_at",
                 ],
                 jobRows
@@ -1098,6 +1101,34 @@ describe("progressive queue loading", () => {
         expect(document.getElementById("summary").style.display).toBe("");
         expect(document.getElementById("layout-bar").style.display).toBe("");
         expect(document.querySelector("#runs .run-entry").className).toContain("status-failed");
+    });
+
+    it.each(["flat", "tree"])("labels and counts partial successes apart in the %s layout", async (layout) => {
+        window.history.replaceState(null, "", `/?view=dashboard&layout=${layout}`);
+        const flags = { has_output: false, has_logs: true };
+        const { entry, urls } = withArtifacts(
+            makeEntry({ ...flags, table_status: "partial_success", failure_step: "preprocessing" }),
+            {
+                trace: newBlobId(),
+            }
+        );
+        seedQueueState([entry, makeEntry({ ...flags, subject: "sub2" })]);
+        installFetch(new Map([[urls.trace, () => new Response(TRACE_FAILED_PRE, { status: 200 })]]));
+
+        await loadQueueData();
+        await hydrationIdle();
+
+        const stat = (name) => document.querySelector(`#summary .stat-${name}`);
+        expect(stat("partial").querySelector(".stat-value").textContent).toBe("1");
+        expect(new URLSearchParams(stat("partial").getAttribute("href")).get("status")).toBe("partial");
+        expect(stat("failed").querySelector(".stat-value").textContent).toBe("1");
+        expect(document.querySelector("#summary").textContent).not.toContain("Unknown");
+        if (layout === "tree") {
+            expect(document.querySelector(".gbadge-partial").textContent).toContain("1");
+            expect(document.querySelector(".gbadge-unknown")).toBeNull();
+        } else {
+            expect(document.querySelector("#runs .status-badge.status-partial").textContent).toBe("≈ Partial");
+        }
     });
 
     describe('the "Hide queued" checkbox', () => {

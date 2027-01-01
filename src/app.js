@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.18.1";
+const APP_VERSION = "1.19.0";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -319,8 +319,11 @@ function classifyFailedTaskStep(taskName = "") {
     return "other";
 }
 
+// Whether a run with this status ended without succeeding. A partial success did
+// too, so it keeps its failed step and error details, but it is labeled and
+// counted apart from the failures that left nothing usable behind.
 function isFailedStatus(status) {
-    return String(status).toLowerCase() === "failed";
+    return ["failed", "partial"].includes(String(status).toLowerCase());
 }
 
 // The failure category of a run whose failed steps are *taskNames*.
@@ -569,6 +572,7 @@ const FAILURE_STEP_FILTER_OPTIONS = [
 ];
 const STATUS_LABELS = {
     success: "Successful",
+    partial: "Partial",
     failed: "Failed",
     queued: "Queued",
     running: "Running",
@@ -2078,6 +2082,7 @@ const PAGE_STATUS_BY_JOB_STATUS = {
     pending: "queued",
     stalled: "running",
     failed: "failed",
+    partial_success: "partial",
     successful: "success",
 };
 
@@ -2100,6 +2105,10 @@ function joinJobsAndPaths(jobRows, pathRows) {
         }
         const hasLogPath =
             runPath !== null && Object.keys(outputPaths).some((path) => path.startsWith(`${runPath}/logs/`));
+        // A partial success has its outputs here only when it ran before failed runs
+        // began to keep them under logs/intermediate/.
+        const hasOutputPath =
+            runPath !== null && Object.keys(outputPaths).some((path) => path.startsWith(`${runPath}/derivatives/`));
         const status = row.status || null;
         const statusIsAuthoritative = Object.hasOwn(row, "failure_step");
         const failedStepNames = (row.failure_step ?? "").split(",").filter(Boolean);
@@ -2122,7 +2131,7 @@ function joinJobsAndPaths(jobRows, pathRows) {
             run_path: runPath,
             has_code: true,
             has_been_submitted: status !== "pending",
-            has_output: status === "successful",
+            has_output: status === "successful" || (status === "partial_success" && hasOutputPath),
             has_logs: status === "failed" || hasLogPath,
             status: statusIsAuthoritative ? (PAGE_STATUS_BY_JOB_STATUS[status] ?? null) : null,
             failure_step:
@@ -2768,11 +2777,12 @@ function renderSummary(runs) {
     const total = runs.length;
     const success = runs.filter((r) => r.status === "success").length;
     const failed = runs.filter((r) => r.status === "failed").length;
+    const partial = runs.filter((r) => r.status === "partial").length;
     const queued = runs.filter((r) => r.status === "queued").length;
     const stalled = runs.filter(isStalled).length;
     const lost = runs.filter(isLost).length;
     const running = runs.filter(isRunningNow).length;
-    const unknown = total - success - failed - queued - running - stalled - lost;
+    const unknown = total - success - partial - failed - queued - running - stalled - lost;
     const successfulRuns = runs.filter((run) => run.status === "success");
     const runsWithKnownByteCounts = successfulRuns.filter((run) => runByteCount(run) !== null).length;
     const totalBytes = sumRunByteCounts(successfulRuns);
@@ -2785,6 +2795,7 @@ function renderSummary(runs) {
         : "";
     const filter = parseFilter();
     const successHref = narrowUrl({ ...filterNarrowParams(filter, ["failureStep", "status"]), status: "success" });
+    const partialHref = narrowUrl({ ...filterNarrowParams(filter, ["status"]), status: "partial" });
     const failedHref = narrowUrl({ ...filterNarrowParams(filter, ["status"]), status: "failed" });
     const runningHref = narrowUrl({ ...filterNarrowParams(filter, ["status"]), status: "running" });
     const stalledHref = narrowUrl({ ...filterNarrowParams(filter, ["status"]), status: "stalled" });
@@ -2827,6 +2838,14 @@ function renderSummary(runs) {
                 <span class="stat-value">${success}</span>
                 <span class="stat-label">Successful</span>
             </a>`
+            }
+            ${
+                !isArchive && partial
+                    ? `<a class="stat-item stat-partial" href="${e(partialHref)}" title="Show only partial successes (${e(PARTIAL_DESCRIPTION)})">
+                <span class="stat-value">${partial}</span>
+                <span class="stat-label">Partial</span>
+            </a>`
+                    : ""
             }
             ${
                 isArchive
@@ -6116,8 +6135,14 @@ function neurosiftDandisetUrl(dandisetId) {
 
 // A job card's status badge: its class, label and, for a claimed capsule the
 // live queue can speak to, a tooltip naming its array task.
+const PARTIAL_DESCRIPTION = "a step failed, but the spike sorting output was kept";
+
 function runStatusBadge(run) {
     if (run.status === "success") return { className: "status-success", label: "✓ Success", title: null };
+    if (run.status === "partial") {
+        const title = `Partial success: ${PARTIAL_DESCRIPTION}`;
+        return { className: "status-partial", label: "≈ Partial", title };
+    }
     if (run.status === "failed") return { className: "status-failed", label: "✗ Failed", title: null };
     const taskState = liveTaskState(run);
     if (taskState === "absent") {
@@ -7222,12 +7247,13 @@ function groupBy(arr, keyFn) {
 
 function renderGroupBadges(runs) {
     const s = runs.filter((r) => r.status === "success").length;
+    const p = runs.filter((r) => r.status === "partial").length;
     const f = runs.filter((r) => r.status === "failed").length;
     const q = runs.filter((r) => r.status === "queued").length;
     const st = runs.filter(isStalled).length;
     const l = runs.filter(isLost).length;
     const r = runs.filter(isRunningNow).length;
-    const u = runs.length - s - f - q - st - l - r;
+    const u = runs.length - s - p - f - q - st - l - r;
     const runsWithKnownByteCounts = runs.filter((run) => runByteCount(run) !== null).length;
     const totalBytes = sumRunByteCounts(runs);
     // A success count is provisional while any counted run's trace could still
@@ -7235,7 +7261,7 @@ function renderGroupBadges(runs) {
     // Failed counts never need this: hydration can only add failures.
     const provisional = runs.some((r) => r.status === "success" && r.statusProvisional);
     // Fixed left-to-right priority: running → queued → stalled → success →
-    // unknown, with failures always furthest right.
+    // unknown → partial, with failures always furthest right.
     const parts = [];
     if (r)
         parts.push(
@@ -7268,6 +7294,10 @@ function renderGroupBadges(runs) {
     if (u)
         parts.push(
             `<span class="gbadge gbadge-unknown" title="${u} unknown run${u !== 1 ? "s" : ""}">${u}&thinsp;?</span>`
+        );
+    if (p)
+        parts.push(
+            `<span class="gbadge gbadge-partial" title="${p} partial success${p !== 1 ? "es" : ""} (${PARTIAL_DESCRIPTION})">${p}&thinsp;≈</span>`
         );
     if (f)
         parts.push(

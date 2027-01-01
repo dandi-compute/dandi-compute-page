@@ -550,6 +550,17 @@ describe("app unit behavior", () => {
         expect(runFailureStep({ status: "failed", tasks })).toBe(expectedStep);
     });
 
+    it("treats a partial success as a failure with a status of its own", () => {
+        const partial = { status: "partial", failureStep: "post-processing" };
+        const failed = { status: "failed", failureStep: "post-processing" };
+        const runs = [partial, failed, { status: "success" }];
+
+        expect(applyFilter(runs, { status: "partial" })).toEqual([partial]);
+        expect(applyFilter(runs, { status: "failed" })).toEqual([failed]);
+        expect(applyFilter(runs, { failureStep: "post-processing" })).toEqual([partial, failed]);
+        expect(runStatusBadge(partial)).toMatchObject({ className: "status-partial", label: "≈ Partial" });
+    });
+
     it("filters runs by the out-of-memory failure category", () => {
         const runs = [
             { status: "failed", failureStep: "out-of-memory", id: 1 },
@@ -1598,6 +1609,18 @@ describe("fetchQueueState", () => {
         ["failed", [], { has_been_submitted: true, has_output: false, has_logs: true }, "failed"],
         ["successful", [], { has_been_submitted: true, has_output: true, has_logs: false }, "success"],
         ["successful", ["logs/trace.txt"], { has_been_submitted: true, has_output: true, has_logs: true }, "success"],
+        [
+            "partial_success",
+            ["logs/trace.txt", "logs/intermediate/nwb/a.nwb"],
+            { has_been_submitted: true, has_output: false, has_logs: true },
+            "failed", // no failure_step column here, so the page settles the status itself
+        ],
+        [
+            "partial_success",
+            ["logs/trace.txt", "derivatives/nwb/a.nwb"],
+            { has_been_submitted: true, has_output: true, has_logs: true },
+            "success",
+        ],
     ])(
         "maps a %s capsule with extra paths %j onto flags %j (page status %s)",
         async (status, extra, flags, pageStatus) => {
@@ -1637,6 +1660,7 @@ describe("fetchQueueState", () => {
         ["failed", "quality_control (quality-control)", "failed", "other"],
         ["failed", "preprocessing (pre-processing),quality_control", "failed", "pre-processing"],
         ["failed", "", "failed", null],
+        ["partial_success", "quality_control (quality-control)", "partial", "other"],
         ["pending", "", "queued", null],
         ["stalled", "", "running", null],
         ["unknown", "", null, null],
