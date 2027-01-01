@@ -5,6 +5,7 @@
 ### 🚀 Enhancement
 
 - Hid the Testing Status page from the top navigation and moved it from `?view=tests`, which now shows the landing page, to `?test`. Its link shows only while the URL carries that parameter. ([#246](https://github.com/dandi-compute/dandi-compute-page/pull/246))
+- Made Ctrl+A (Cmd+A on macOS) in an open log modal select the modal's content instead of the whole page behind it. ([#247](https://github.com/dandi-compute/dandi-compute-page/pull/247))
 - Added a Checksum Coverage section to the Status page. It shows how much of the S3 backup's blob mirror has a checksum verified in the last 90 days, in total and per blob head, with what is left never read or overdue and the heads with no recent run, so the dc-Verify-Checksums tasks in the live queue can be read against it. ([#242](https://github.com/dandi-compute/dandi-compute-page/pull/242))
 - Listed the cluster's reservations, such as upcoming maintenance, in the Status page's scheduling panel when the squeue snapshot records them. ([#241](https://github.com/dandi-compute/dandi-compute-page/pull/241))
 - Added a Blob Evictions section to the Status page. It shows each partition's blobs planned for eviction, never copied and already evicted, the next blobs to evict by score, and the latest evictions, from the S3 backup's `evictions` branch of the global logs. ([#240](https://github.com/dandi-compute/dandi-compute-page/pull/240))
@@ -25,6 +26,7 @@
 - Added a files meter and chip for each DANDI filesystem to the Status page, showing its inode use against its limit when the disk snapshot records them. ([#227](https://github.com/dandi-compute/dandi-compute-page/pull/227))
 - Added a Blob heads section to the Status page that shows the usage each partition should have, from simple-s3-backup's partition spec and each head's size in the bucket, and flags heads whose directories are missing or misplaced. Selecting a head projects the partitions with it moved, to plan a change. ([#228](https://github.com/dandi-compute/dandi-compute-page/pull/228))
 - Renamed the Status page's headings to SLURM Queue and Disk Usage, dropped the notes under them, and removed the DANDI Archive backup partitions, which the disk snapshot already covers. ([#224](https://github.com/dandi-compute/dandi-compute-page/pull/224))
+- Gave every job a persistent URL. The job ID on a card links to that job alone, `job:` finds it in the search, and the dashboard points to the Archived Runs page for a job it no longer has. ([#248](https://github.com/dandi-compute/dandi-compute-page/pull/248))
 
 ### 🐛 Bug Fix
 

@@ -725,7 +725,9 @@ describe("app unit behavior", () => {
         host.innerHTML = renderRunTags({ status: "failed", failureStep: "other", pendingRerun });
         const tag = host.querySelector(".run-tag-rerun");
         expect(tag.querySelector(".run-tag-value").textContent).toBe(expectedValue);
-        expect(new URL(tag.href, "http://x/").searchParams.get("q")).toBe("job-new");
+        const params = new URL(tag.href, "http://x/").searchParams;
+        expect(params.get("job")).toBe("job-new");
+        expect(params.get("q")).toBeNull();
     });
 
     it("doesn't tag a successful job with a rerun", () => {
@@ -2911,6 +2913,19 @@ describe("search terms", () => {
         ]);
     });
 
+    it.each([
+        ["jobs", "job"],
+        ["sub-ject", "subject"],
+        ["sise", "size"],
+        ["sib", "size"],
+        ["doi", null],
+        ["nwb", null],
+    ])("suggests the closest key for %s:, if any (%s)", (typed, expected) => {
+        const { problems } = searchTermsToParams(parseSearchTerms(`${typed}:x`));
+        const hint = expected ? ` Did you mean ${expected}:?` : "";
+        expect(problems).toEqual([`There is no ${typed}: filter, so it was searched as text.${hint}`]);
+    });
+
     it("reads a filter set back as search text", () => {
         expect(
             filterToSearchText({
@@ -3056,6 +3071,16 @@ describe("pipeline and free-text filters", () => {
         expect(applyFilter(runs, { text: "mouse3" })).toEqual([]);
     });
 
+    it.each([
+        ["a job but not its -2 sibling", "job-260704f5e850", ["job-260704f5e850"]],
+        ["the sibling alone", "job-260704f5e850-2", ["job-260704f5e850-2"]],
+        ["nothing for part of an ID", "job-260704", []],
+        ["every job for an empty ID", "", ["job-260704f5e850", "job-260704f5e850-2", null]],
+    ])("filters by job ID exactly: %s", (_label, jobId, expected) => {
+        const siblings = [{ jobId: "job-260704f5e850" }, { jobId: "job-260704f5e850-2" }, { jobId: null }];
+        expect(applyFilter(siblings, { jobId }).map((run) => run.jobId)).toEqual(expected);
+    });
+
     it("displays pipeline names with hyphens", () => {
         expect(pipelineDisplayName("aind+ephys")).toBe("aind-ephys");
         expect(pipelineDisplayName(null)).toBe("");
@@ -3117,6 +3142,74 @@ describe("job card tags", () => {
 
     it("leaves jobs without a pipeline untagged", () => {
         expect(renderRunTags({ ...run, pipelineName: null })).toBe("");
+    });
+});
+
+describe("job links", () => {
+    const run = {
+        status: "success",
+        tasks: [],
+        generatedBy: [],
+        logFiles: [],
+        outputPaths: {},
+        path: "derivatives/dandiset-001697/sub-A/pipeline-aind+ephys/job-260704f5e850",
+        dandisetId: "001697",
+        subject: "A",
+        session: null,
+        pipelineName: "aind+ephys",
+        pipelineVersion: "v1",
+        paramsProfile: "fast",
+        jobId: "job-260704f5e850",
+    };
+    const identityOf = (html) => {
+        const container = document.createElement("div");
+        container.innerHTML = html;
+        return container.querySelector(".run-entry .run-attempt");
+    };
+
+    afterEach(() => window.history.replaceState(null, "", "/"));
+
+    describe.each([
+        ["flat", (item) => renderFlatList([item])],
+        ["tree", (item) => renderDandisets([item])],
+    ])("on a card in the %s layout", (layout, render) => {
+        it("link the job ID to that job alone, dropping the current search", () => {
+            window.history.replaceState(null, "", `/?layout=${layout}&sort=created_at&sortDir=asc&status=success&q=A`);
+            const link = identityOf(render(run)).querySelector("a");
+            expect(link.textContent.replace("\u00a0", " ")).toBe("Job job-260704f5e850");
+            expect(link.getAttribute("href")).toBe(
+                `?layout=${layout}&sort=created_at&sortDir=asc&job=job-260704f5e850`
+            );
+        });
+
+        it("keep pointing at the job once it is the one shown", () => {
+            const search = `?layout=${layout}&sort=created_at&sortDir=asc&job=job-260704f5e850`;
+            window.history.replaceState(null, "", `/${search}`);
+            expect(identityOf(render(run)).querySelector("a").getAttribute("href")).toBe(search);
+        });
+
+        it("escape the job ID", () => {
+            const jobId = 'job-"><img src=x>&view=status';
+            const link = identityOf(render({ ...run, jobId })).querySelector("a");
+            expect(link.textContent.replace("\u00a0", " ")).toBe(`Job ${jobId}`);
+            expect(link.children).toHaveLength(0);
+            expect(new URLSearchParams(link.getAttribute("href")).get("job")).toBe(jobId);
+        });
+
+        it("are left out for a run without a job ID", () => {
+            const identity = identityOf(render({ ...run, jobId: null, attempt: 2 }));
+            expect(identity.textContent.replace("\u00a0", " ")).toBe("Attempt 2");
+            expect(identity.querySelector("a")).toBeNull();
+        });
+    });
+
+    it("leave the job term in place in the card's tag links", () => {
+        window.history.replaceState(null, "", "/?view=dashboard&layout=flat&job=job-260704f5e850");
+        const host = document.createElement("div");
+        host.innerHTML = renderRunTags(run);
+        const params = new URLSearchParams(host.querySelector(".run-tag-pipeline").getAttribute("href"));
+        expect(params.get("pipeline")).toBe("aind-ephys");
+        expect(params.get("job")).toBe("job-260704f5e850");
     });
 });
 
@@ -4004,24 +4097,112 @@ describe("diff page helpers", () => {
     });
 });
 
+const LOG_MODAL_HTML = `
+    <div id="log-modal" class="log-modal-overlay" hidden>
+        <div class="log-modal-box" role="dialog" aria-modal="true" aria-labelledby="log-modal-title">
+            <div class="log-modal-header">
+                <span id="log-modal-title" class="log-modal-title"></span>
+                <div class="log-modal-actions">
+                    <a id="log-modal-external" href="#" class="log-modal-btn-external" target="_blank" rel="noopener"
+                        >↗ Open</a
+                    >
+                    <button id="log-modal-close" class="log-modal-btn-close" aria-label="Close">✕</button>
+                </div>
+            </div>
+            <div id="log-modal-body" class="log-modal-body"></div>
+        </div>
+    </div>
+`;
+
+describe("modal keyboard shortcuts", () => {
+    const LOG_TEXT = "first log line\nsecond log line";
+    const CTRL_A = { key: "a", code: "KeyA", ctrlKey: true };
+
+    function press(init, target = document.body) {
+        const evt = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+        target.dispatchEvent(evt);
+        return evt;
+    }
+
+    function openLog() {
+        openHtmlModal("nextflow.log", '<pre class="log-modal-text"></pre>');
+        document.querySelector(".log-modal-text").textContent = LOG_TEXT;
+    }
+
+    beforeEach(() => {
+        document.body.innerHTML = `
+            <h1>Page behind the modal</h1>
+            <input class="run-search-input" value="status:failed" />
+            <div id="runs"></div>
+            ${LOG_MODAL_HTML}
+        `;
+        window.getSelection().removeAllRanges();
+        initModal();
+    });
+
+    it.each([
+        ["Ctrl+A", CTRL_A],
+        ["Cmd+A", { key: "a", code: "KeyA", metaKey: true }],
+        ["Ctrl+A with Caps Lock on", { key: "A", code: "KeyA", ctrlKey: true }],
+        ["Ctrl+A on a Cyrillic layout", { key: "ф", code: "KeyA", ctrlKey: true }],
+        ["Ctrl+A on an AZERTY layout", { key: "a", code: "KeyQ", ctrlKey: true }],
+    ])("selects only the open modal's content on %s", (_label, init) => {
+        openLog();
+        const evt = press(init);
+        expect(evt.defaultPrevented).toBe(true);
+        expect(window.getSelection().toString()).toBe(LOG_TEXT);
+    });
+
+    it.each([
+        ["a plain A", { key: "a", code: "KeyA" }],
+        ["Ctrl+Shift+A", { ...CTRL_A, shiftKey: true }],
+        ["AltGr+A", { ...CTRL_A, altKey: true }],
+        ["Ctrl+Q on an AZERTY layout", { key: "q", code: "KeyA", ctrlKey: true }],
+        ["Ctrl+C", { key: "c", code: "KeyC", ctrlKey: true }],
+    ])("leaves %s to the browser", (_label, init) => {
+        openLog();
+        const evt = press(init);
+        expect(evt.defaultPrevented).toBe(false);
+        expect(window.getSelection().toString()).toBe("");
+    });
+
+    it("leaves Ctrl+A to the browser while no modal is open", () => {
+        const evt = press(CTRL_A);
+        expect(evt.defaultPrevented).toBe(false);
+        expect(window.getSelection().rangeCount).toBe(0);
+    });
+
+    it("selects the modal's content, and takes focus from a field left focused behind it", () => {
+        openLog();
+        const searchInput = document.querySelector(".run-search-input");
+        searchInput.focus();
+        const evt = press(CTRL_A, searchInput);
+        expect(evt.defaultPrevented).toBe(true);
+        expect(window.getSelection().toString()).toBe(LOG_TEXT);
+        expect(document.activeElement).not.toBe(searchInput);
+    });
+
+    it("selects the rows of a log shown as a table", () => {
+        openHtmlModal("Task Trace", "<table><tr><th>name</th></tr><tr><td>preprocessing</td></tr></table>");
+        press(CTRL_A);
+        const selected = window.getSelection().toString();
+        expect(selected).toContain("name");
+        expect(selected).toContain("preprocessing");
+        expect(selected).not.toContain("Page behind the modal");
+    });
+
+    it("closes the modal on Escape", () => {
+        openLog();
+        press({ key: "Escape" });
+        expect(document.getElementById("log-modal").hidden).toBe(true);
+    });
+});
+
 describe("diff modal interactions", () => {
     beforeEach(() => {
         document.body.innerHTML = `
             <div id="runs"></div>
-            <div id="log-modal" class="log-modal-overlay" hidden>
-                <div class="log-modal-box" role="dialog" aria-modal="true" aria-labelledby="log-modal-title">
-                    <div class="log-modal-header">
-                        <span id="log-modal-title" class="log-modal-title"></span>
-                        <div class="log-modal-actions">
-                            <a id="log-modal-external" href="#" class="log-modal-btn-external" target="_blank" rel="noopener"
-                                >↗ Open</a
-                            >
-                            <button id="log-modal-close" class="log-modal-btn-close" aria-label="Close">✕</button>
-                        </div>
-                    </div>
-                    <div id="log-modal-body" class="log-modal-body"></div>
-                </div>
-            </div>
+            ${LOG_MODAL_HTML}
         `;
     });
 
@@ -6256,6 +6437,34 @@ describe("common issue summary card", () => {
         const chipLabels = [...li.querySelectorAll(".issue-chip-label")].map((el) => el.textContent);
         expect(chipLabels.includes("Source")).toBe(hasSource);
         expect(li.querySelector("details").dataset.section ?? null).toBe(section);
+    });
+
+    it.each([
+        ["a main queue job", { source: "main", jobId: "job-1" }, "dashboard", { jobId: "job-1" }],
+        [
+            "a job of a test Dandiset",
+            { source: "main", dandisetId: "001849", jobId: "job-1" },
+            "tests",
+            { jobId: "job-1" },
+        ],
+        ["an archived job", { source: "archive", jobId: "job-1" }, "archive", { jobId: "job-1" }],
+        [
+            "a run without a job ID, by its session",
+            { source: "archive", jobId: null, attempt: 2 },
+            "archive",
+            { dandisetId: "000001", subject: "A", session: "s1", status: "failed" },
+        ],
+    ])("links its jobs table to %s", (_label, overrides, expectedView, expectedFilter) => {
+        window.history.replaceState(null, "", "/?view=issues&layout=tree");
+        const [linked] = groupIssues([
+            { ...run("main", "ValueError: boom"), subject: "A", session: "s1", ...overrides },
+        ]);
+        const tpl = document.createElement("template");
+        tpl.innerHTML = renderIssueGroup(linked, 1, 1, 1, parseFilter(""));
+        window.history.replaceState(null, "", tpl.content.querySelector(".issue-job-link").getAttribute("href"));
+        expect(parseViewMode()).toBe(expectedView);
+        expect(parseLayoutMode()).toBe("flat");
+        expect(parseFilter()).toEqual({ ...parseFilter(""), ...expectedFilter });
     });
 
     it("links to the Common Issues page at one signature", () => {
