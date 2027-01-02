@@ -9060,17 +9060,27 @@ function renderParamsTabs(current) {
 
 const SORTER_NAMES = { kilosort4: "Kilosort 4", lupin: "Lupin", dartsort: "DARTsort" };
 
-// The sets in use, or undefined while loading, or null when they could not be loaded.
-function renderParamsInUse(sets) {
-    if (sets === undefined) return `<p class="landing-note">Loading the sets in use…</p>`;
-    if (sets === null) return `<p class="landing-note">The sets in use could not be loaded.</p>`;
-    const rows = sets
-        .map(
-            (set) =>
-                `<tr><th scope="row"><a href="${e(set.sourceUrl)}" target="_blank" rel="noopener">${e(set.name)}</a></th><td>${e(set.sorter)}</td><td>${e(set.pipelineVersion)}</td><td>${renderRegistryText(set.description)}</td></tr>`
-        )
+// One table per pipeline. `pipelines` is what loadParamsInUse returned, or
+// undefined while loading, or null when it failed.
+function renderParamsInUse(pipelines) {
+    if (pipelines === undefined) return `<p class="landing-note">Loading the sets in use…</p>`;
+    if (pipelines === null) return `<p class="landing-note">The sets in use could not be loaded.</p>`;
+    return pipelines
+        .map(({ pipeline, sets }) => {
+            const hasSorters = sets.some((set) => set.sorter !== null);
+            const rows = sets
+                .map((set) => {
+                    const name = set.sourceUrl
+                        ? `<a href="${e(set.sourceUrl)}" target="_blank" rel="noopener">${e(set.name)}</a>`
+                        : e(set.name);
+                    const sorter = hasSorters ? `<td>${e(set.sorter ?? "—")}</td>` : "";
+                    const description = renderRegistryText(set.description || "No description yet.");
+                    return `<tr><th scope="row">${name}</th>${sorter}<td>${description}</td></tr>`;
+                })
+                .join("");
+            return `<h3 class="params-pipeline">${e(pipelineDisplayName(pipeline))}</h3><table class="landing-resources-table"><thead><tr><th scope="col">Set</th>${hasSorters ? '<th scope="col">Spike sorter</th>' : ""}<th scope="col">Description</th></tr></thead><tbody>${rows}</tbody></table>`;
+        })
         .join("");
-    return `<table class="landing-resources-table"><thead><tr><th scope="col">Set</th><th scope="col">Spike sorter</th><th scope="col">Written for release</th><th scope="col">Description</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
 function renderParamsOverview() {
@@ -9116,30 +9126,51 @@ function renderParamsOverview() {
 </div>`;
 }
 
+// Every pipeline the queue runs, with its parameter sets in the queue's order.
+// Each pipeline keeps its files in a package named for it, as "lfp" in
+// lfp_pipeline/. A set whose file is not found there is listed by name only.
 async function loadParamsInUse() {
-    const choices = (await loadParamsChoices()).filter((choice) => choice.inUse);
-    if (choices.length === 0) return null;
+    const pipelines = Object.entries((await fetchQueueConfig())?.pipelines ?? {});
+    if (pipelines.length === 0) return null;
     return Promise.all(
-        choices.map(async (choice) => {
-            const params = await (await fetchRegistryFile(choice.path, "params", "params")).json();
-            // Without a sorter of its own, a file leaves the choice to the pipeline, which runs Kilosort 4.
-            const sorter = params.spikesorting?.sorter ?? "kilosort4";
-            const name = choice.names.find((each) => each !== choice.id) ?? choice.id;
-            return {
-                name,
-                sorter: SORTER_NAMES[sorter] ?? String(sorter),
-                pipelineVersion: String(params.pipeline_version ?? "—"),
-                description: PARAMS_REGISTRY.find((entry) => entry.alias === name)?.description,
-                sourceUrl: choice.sourceUrl,
-            };
+        pipelines.map(async ([pipeline, config]) => {
+            const directory = `src/dandi_compute_code/${pipeline.replaceAll("+", "_")}_pipeline`;
+            const registry = await fetchRegistryEntries(
+                `${directory}/registries/registered_params.json`,
+                "params"
+            ).catch(() => []);
+            const names = Array.isArray(config?.params) ? config.params : [];
+            const sets = names.map(async (name) => {
+                const entry = registry.find(({ alias }) => alias === name);
+                if (!entry) return { name, sorter: null, description: "", sourceUrl: null };
+                const path = `${directory}/params/${entry.path}`;
+                return {
+                    name,
+                    sorter: await fetchSpikeSorter(path),
+                    description: entry.description,
+                    sourceUrl: codeRepoBlobUrl(path),
+                };
+            });
+            return { pipeline, sets: await Promise.all(sets) };
         })
     );
 }
 
+// The spike sorter a params file selects, or null for one that sorts no spikes.
+async function fetchSpikeSorter(path) {
+    const params = await cachedFetch(codeRepoRawUrl(path))
+        .then((resp) => (resp.ok ? resp.json() : null))
+        .catch(() => null);
+    if (!params?.spikesorting) return null;
+    // Without a sorter of its own, a file leaves the choice to the pipeline, which runs Kilosort 4.
+    const sorter = params.spikesorting.sorter ?? "kilosort4";
+    return SORTER_NAMES[sorter] ?? String(sorter);
+}
+
 async function initParamsOverview(container) {
     container.innerHTML = renderParamsOverview();
-    const sets = await loadParamsInUse().catch(() => null);
-    container.querySelector("#params-in-use").innerHTML = renderParamsInUse(sets);
+    const pipelines = await loadParamsInUse().catch(() => null);
+    container.querySelector("#params-in-use").innerHTML = renderParamsInUse(pipelines);
 }
 
 async function loadParamsPage() {
