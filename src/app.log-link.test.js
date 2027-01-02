@@ -11,7 +11,7 @@ const blobUrl = (id) => `${S3_URL}/blobs/${id.slice(0, 3)}/${id.slice(3, 6)}/${i
 const toTsv = (rows) => rows.map((row) => row.join("\t")).join("\n") + "\n";
 
 const JOB_ID = "job-000000000001";
-const CAPSULE = `derivatives/dandiset-000777/sub-a/${JOB_ID}`;
+const FAILED_JOB_ID = "job-000000000002";
 const LOGS = {
     "nextflow.log": "the log text",
     "trace.txt": "name\tstatus\nsorting\tCOMPLETED\n",
@@ -32,14 +32,18 @@ const RESPONSES = new Map([
         toTsv([
             ["job_id", "dandiset_id", "within_dandiset_path", "pipeline", "version", "params", "config", "status"],
             [JOB_ID, "000777", "sub-a/sub-a_ecephys.nwb", "aind+ephys", "v1.5.3", "p", "c", "successful"],
+            [FAILED_JOB_ID, "000777", "sub-a/sub-a_ecephys.nwb", "aind+ephys", "v1.5.3", "p", "c", "failed"],
         ]),
     ],
     [
         blobUrl("bbbpaths"),
         toTsv([
             ["job_id", "path", "content_id"],
-            [JOB_ID, `${CAPSULE}/dataset_description.json`, "dddescription"],
-            ...Object.entries(LOG_BLOB_IDS).map(([name, id]) => [JOB_ID, `${CAPSULE}/logs/${name}`, id]),
+            ...[JOB_ID, FAILED_JOB_ID].flatMap((jobId) => {
+                const capsule = `derivatives/dandiset-000777/sub-a/${jobId}`;
+                const logs = Object.entries(LOG_BLOB_IDS).map(([name, id]) => [jobId, `${capsule}/logs/${name}`, id]);
+                return [[jobId, `${capsule}/dataset_description.json`, "dddescription"], ...logs];
+            }),
         ]),
     ],
     ...Object.entries(LOGS).map(([name, text]) => [blobUrl(LOG_BLOB_IDS[name]), text]),
@@ -73,15 +77,26 @@ describe("opening the page at a log's link", () => {
     });
 
     it("opens a failed job's log on Common Issues", async () => {
-        const jobs = RESPONSES.get(blobUrl("aaajobs"));
-        RESPONSES.set(blobUrl("aaajobs"), jobs.replace("successful", "failed"));
-        window.history.replaceState(null, "", `/?view=issues&source=archive&log=${JOB_ID}/trace.txt`);
+        window.history.replaceState(null, "", `/?view=issues&source=archive&log=${FAILED_JOB_ID}/trace.txt`);
         document.dispatchEvent(new Event("DOMContentLoaded"));
         const body = document.getElementById("log-modal-body");
         await vi.waitFor(() => expect(body.querySelector("table")).not.toBeNull());
         await vi.waitFor(() => expect(document.querySelector("#runs .log-link")).not.toBeNull());
-        expect(document.querySelector("#runs .log-link").dataset.logRef).toBe(`${JOB_ID}/nextflow.log`);
-        RESPONSES.set(blobUrl("aaajobs"), jobs);
+        expect(document.querySelector("#runs .log-link").dataset.logRef).toBe(`${FAILED_JOB_ID}/nextflow.log`);
+    });
+
+    it.each([
+        ["archive", 0],
+        ["main", 1],
+    ])("points from the Common Issues of the %s queue to the archive in %d links", async (source, expectedLinks) => {
+        // The same jobs serve as the main queue, which has no manifest otherwise.
+        const respond = fetch.getMockImplementation();
+        fetch.mockImplementation((url) => respond(String(url).replace("dandisets/001697/", "dandisets/001873/")));
+        window.history.replaceState(null, "", `/?view=issues&source=${source}&log=job-999999999999/nextflow.log`);
+        document.dispatchEvent(new Event("DOMContentLoaded"));
+        const body = document.getElementById("log-modal-body");
+        await vi.waitFor(() => expect(body.textContent).toContain("job-999999999999 is not on this page."));
+        expect(body.querySelectorAll("a")).toHaveLength(expectedLinks);
     });
 
     it("shows each kind of archived log, and names it in the address", async () => {
@@ -92,7 +107,7 @@ describe("opening the page at a log's link", () => {
         await hydrationIdle();
         document.getElementById("log-modal-close").click();
 
-        const logs = document.querySelector('#runs details[data-section="logs"]');
+        const logs = document.querySelector(`#runs [data-run-key$="${JOB_ID}"] details[data-section="logs"]`);
         logs.open = true;
         logs.dispatchEvent(new Event("toggle"));
         await hydrationIdle(); // opening a section redraws its card
