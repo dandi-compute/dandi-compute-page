@@ -9752,9 +9752,10 @@ function renderLandingPage() {
         <h3 class="landing-subheading">AIND Ephys</h3>
         <p>
             Runs the
-            <a href="${e(PIPELINE_REPO_URL)}" target="_blank" rel="noopener">AIND Ephys pipeline</a> from the Allen
-            Institute for Neural Dynamics, which spike sorts the same kind of recordings. To qualify, an asset must
-            meet the condition for LFP extraction, and each of its series above 10&nbsp;kHz must additionally:
+            <a href="${e(PIPELINE_REPO_URL)}" target="_blank" rel="noopener"
+                >Allen Institute for Neural Dynamics (AIND) Ephys pipeline</a
+            >, which spike sorts the same kind of recordings. To qualify, an asset must meet the condition for LFP
+            extraction, and each of its series above 10&nbsp;kHz must additionally:
         </p>
         <ul class="landing-conditions">
             <li>have a total duration of more than 2 minutes.</li>
