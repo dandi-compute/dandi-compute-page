@@ -9109,8 +9109,8 @@ function renderParamsOverview() {
         <h2 class="landing-heading">When the defaults don't fit</h2>
         <p>
             You can <a href="${e(paramsTabUrl("register"))}">build and register a file of your own</a>. Registering a
-            file does not necessarily run it on every asset. It is there for jobs that someone starts with it by name,
-            and is added to the sets above only if it is to run on everything.
+            file does not necessarily run it on every asset. It is there for associating particular constraints with
+            respective assets, such as predetermined bad channel selections for an extracellular recording.
         </p>
     </section>
 </div>`;
