@@ -3,7 +3,14 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { chooseComparedPair, compareLines, compareParams, loadParamsPage, parseParamsTab } = require("./app");
+const {
+    chooseComparedPair,
+    compareLines,
+    compareParams,
+    loadParamsPage,
+    parseParamsTab,
+    showParamsTab,
+} = require("./app");
 
 const INDEX_HTML = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
 const CORE = "https://raw.githubusercontent.com/dandi-compute/dandi-compute-core/main/src/dandi_compute_code";
@@ -233,20 +240,96 @@ describe("the Overview tab", () => {
     });
 });
 
+describe("switching tabs", () => {
+    const shownTab = () => runs().querySelector(".params-panel:not([hidden])").dataset.tab;
+    const click = (selector, options = {}) => {
+        const evt = new MouseEvent("click", { bubbles: true, cancelable: true, ...options });
+        // jsdom cannot follow a link, so one that is not handled in place is stopped here.
+        window.addEventListener("click", (late) => late.preventDefault(), { once: true });
+        let handled = null;
+        document.addEventListener("click", (late) => (handled = late.defaultPrevented), { once: true });
+        runs().querySelector(selector).dispatchEvent(evt);
+        return handled;
+    };
+    const openFromScratch = async (search) => {
+        window.history.replaceState(null, "", `/${search}`);
+        document.dispatchEvent(new Event("DOMContentLoaded"));
+        await vi.waitFor(() => expect(runs().querySelector(".params-panel:not([hidden]) > *")).not.toBeNull());
+    };
+
+    it("builds each tab once, and only hides it after that", async () => {
+        await openFromScratch("?view=params");
+        await vi.waitFor(() => expect(texts("#params-in-use h3")).toHaveLength(3));
+        const overview = runs().querySelector("#params-in-use");
+
+        expect(click(".page-tab[data-tab='register']")).toBe(true);
+        await vi.waitFor(() => expect(runs().querySelector("#params-output")).not.toBeNull());
+        expect([shownTab(), window.location.search]).toEqual(["register", "?view=params&tab=register"]);
+        expect(document.querySelector(".page-content").classList.contains("params-page")).toBe(true);
+        expect(texts(".page-tab[aria-current]")).toEqual(["Register"]);
+
+        const requests = fetch.mock.calls.length;
+        click(".page-tab[data-tab='overview']");
+        expect([shownTab(), window.location.search]).toEqual(["overview", "?view=params"]);
+        expect(runs().querySelector("#params-in-use")).toBe(overview);
+        expect(document.querySelector(".page-content").classList.contains("params-page")).toBe(false);
+        expect(fetch.mock.calls).toHaveLength(requests);
+    });
+
+    it("opens Compare where it was left, and Back leaves it again", async () => {
+        await openFromScratch("?view=params");
+        click(".page-tab[data-tab='compare']");
+        await vi.waitFor(() => expect(texts(".compare-summary strong")).toHaveLength(1));
+        change("#compare-to", "default-v1.5.2");
+        await vi.waitFor(() => expect(param("to")).toBe("default-v1.5.2"));
+        const left = window.location.search;
+
+        click(".page-tab[data-tab='overview']");
+        click(".page-tab[data-tab='compare']");
+        expect(window.location.search).toBe(left);
+        expect(runs().querySelector("#compare-to").value).toBe("default-v1.5.2");
+
+        window.history.back();
+        await vi.waitFor(() => expect(shownTab()).toBe("overview"));
+        expect(window.location.search).toBe("?view=params");
+    });
+
+    it("leaves the address alone when a tab finishes loading after it was left", async () => {
+        await openFromScratch("?view=params");
+        // A name that is not in the list makes Compare write the address once it has loaded.
+        window.history.pushState(null, "", "?view=params&tab=compare&from=default-v9");
+        const loaded = showParamsTab();
+        click(".page-tab[data-tab='overview']");
+        await loaded;
+        expect([shownTab(), window.location.search]).toEqual(["overview", "?view=params"]);
+    });
+
+    it("leaves a click that opens a new browser tab to the browser", async () => {
+        await openFromScratch("?view=params");
+        expect(click(".page-tab[data-tab='register']", { ctrlKey: true })).toBe(false);
+        expect(shownTab()).toBe("overview");
+    });
+});
+
 describe("the Register tab", () => {
     it("shows the form, with the steps to submit a file in order", async () => {
         await openPage("?view=params&tab=register");
-        expect(document.querySelector("h1").textContent).toBe("Register New Params File");
+        expect(texts(".params-intro")[0]).toContain("Create a custom parameter file");
         expect(JSON.parse(runs().querySelector("#params-output").textContent)).toEqual({
             job_dispatch: { strategy: "reset" },
         });
         expect(texts(".params-instructions-num")).toEqual(["1", "2", "3", "4", "5"]);
     });
 
-    it("does not go on loading when the schema cannot be loaded", async () => {
+    it("says so when the schema cannot be loaded, and tries again when opened again", async () => {
+        const answer = fetch.getMockImplementation();
         fetch.mockImplementation(async () => new Response(null, { status: 500 }));
-        await expect(openPage("?view=params&tab=register")).rejects.toThrow("HTTP 500");
-        expect(texts("#params-tab")).toEqual([""]);
+        await openPage("?view=params&tab=register");
+        expect(texts("[data-tab='register'] [role='alert']")).toEqual(["Failed to load parameter schema (HTTP 500)."]);
+
+        fetch.mockImplementation(answer);
+        await showParamsTab();
+        expect(runs().querySelector("#params-output")).not.toBeNull();
     });
 });
 
