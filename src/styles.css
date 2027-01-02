@@ -3238,310 +3238,256 @@ a.prov-hash-link:hover {
     background: var(--color-accent-subtle);
 }
 
-/* ─── Diff page ──────────────────────────────────────────────── */
-.diff-page {
+/* ─── Tabs within a page (the Params page) ──────────────────── */
+.page-tabs {
     display: flex;
-    flex-direction: column;
-    gap: 14px;
+    flex-wrap: wrap;
+    width: fit-content;
+    margin: 0 auto 24px;
+    padding: 3px;
+    gap: 2px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
+    background: var(--color-surface);
 }
-
-.diff-section {
-    border-top: 1px solid var(--color-border);
-}
-
-.diff-section-banner {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 20px;
-    font-size: 0.85em;
+.page-tab {
+    padding: 5px 16px;
+    border-radius: 4px;
+    color: var(--color-text-secondary);
+    font-size: 0.9em;
     font-weight: 600;
-    letter-spacing: 0.02em;
+    text-decoration: none;
+}
+.page-tab:hover {
     color: var(--color-text);
     background: var(--color-accent-subtle);
 }
-
-.diff-pair-list {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 0 0 8px;
+.page-tab[aria-current] {
+    color: var(--color-text);
+    background: rgba(var(--color-accent-rgb), 0.25);
+    box-shadow: inset 0 0 0 1px var(--color-accent);
 }
 
-.diff-matrix-wrap {
-    overflow-x: auto;
-    padding: 0 0 8px;
-}
-
-.diff-matrix {
-    width: 100%;
-    border-collapse: separate;
-    border-spacing: 8px;
-    table-layout: fixed;
-}
-
-.diff-matrix-corner,
-.diff-matrix-col-header,
-.diff-matrix-row-header,
-.diff-matrix-cell {
-    vertical-align: top;
-}
-
-.diff-matrix-corner,
-.diff-matrix-col-header,
-.diff-matrix-row-header {
-    min-width: 180px;
-}
-
-.diff-matrix-col-header,
-.diff-matrix-row-header {
-    background: var(--color-bg);
+/* ─── Params page: the Compare tab ──────────────────────────── */
+.compare-card {
+    --change-added: #6fcf97;
+    --change-removed: #ff8a80;
+    --change-changed: #e3b341;
+    margin-bottom: 40px;
+    padding: 20px 24px;
     border: 1px solid var(--color-border);
     border-radius: var(--radius);
-    padding: 10px 12px;
-    text-align: left;
+    background: var(--color-surface);
+    color: var(--color-text);
 }
-
-.diff-matrix-col-header .pipeline-link,
-.diff-matrix-row-header .pipeline-link {
+[data-theme="light"] .compare-card {
+    --change-added: #1a7f4b;
+    --change-removed: #b42318;
+    --change-changed: #805500;
+}
+.compare-card a:not(.page-tab) {
+    color: var(--color-text);
+}
+.compare-kinds {
+    margin: 0 0 18px;
+}
+.compare-pickers {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 10px 12px;
+}
+.compare-picker {
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
-    gap: 6px;
+    gap: 4px;
+    min-width: 0;
+    color: var(--color-text-secondary);
+    font-size: 0.8em;
+    font-weight: 600;
 }
-
-.diff-matrix-cell {
-    min-width: 220px;
-    padding: 0;
+.compare-picker select {
+    min-width: 16em;
+    max-width: 100%;
+    padding: 6px 8px;
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    background: var(--color-bg);
+    color: var(--color-text);
+    font: inherit;
+    font-size: 1.1em;
 }
-
-.diff-cell-trigger {
-    display: flex;
+.compare-toggle {
+    display: inline-flex;
     align-items: center;
-    justify-content: center;
-    width: 100%;
-    min-height: 100%;
-    padding: 18px 12px;
-    border: none;
-    background: transparent;
+    gap: 6px;
+    min-height: 32px;
+    margin-left: auto;
+    font-size: 0.88em;
     cursor: pointer;
 }
-
-.diff-cell-trigger:hover {
-    background: var(--color-accent-subtle);
+.compare-about {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 24em), 1fr));
+    gap: 10px 28px;
+    margin: 16px 0;
+    font-size: 0.88em;
+    line-height: 1.5;
 }
-
-.diff-cell-trigger:focus-visible {
-    outline: 2px solid var(--color-accent);
-    outline-offset: -2px;
-}
-
-.diff-cell-trigger-label {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 8px 12px;
-    border: 1px solid var(--color-border);
-    border-radius: 999px;
-    background: var(--color-surface);
-    color: var(--color-text);
-    font-size: 0.9em;
-    font-weight: 600;
-    text-align: center;
-}
-
-.diff-matrix-cell-empty {
-    background: transparent;
-    border: none;
-}
-
-.diff-pair-card {
-    background: var(--color-surface);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius);
-    padding: 12px 14px;
-}
-
-.diff-pair-card > * + * {
-    margin-top: 12px;
-}
-
-.diff-detail-table-wrap {
-    overflow-x: auto;
-}
-
-.diff-detail-table {
-    width: 100%;
-    border-collapse: collapse;
-    color: var(--color-text);
-    font-size: 0.92em;
-}
-
-.diff-detail-table th,
-.diff-detail-table td {
-    padding: 8px 10px;
-    border: 1px solid var(--color-border);
-    vertical-align: top;
-    text-align: left;
-}
-
-.diff-detail-table thead th {
-    background: var(--color-bg);
+.compare-about dt {
     font-weight: 600;
 }
-
-.diff-detail-corner {
-    width: 1%;
-    white-space: nowrap;
-}
-
-.diff-detail-key {
-    background: var(--color-bg);
-    font-weight: 600;
-    white-space: nowrap;
-}
-
-.diff-detail-chip {
-    display: inline-flex;
-    align-items: center;
-}
-
-.diff-pair-header {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 8px;
-}
-
-.diff-pair-title {
-    font-weight: 600;
-    color: var(--color-text);
-}
-
-.diff-link-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-}
-
-.diff-inline-link {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    color: var(--color-accent);
-    text-decoration: none;
-    font-size: 0.85em;
-}
-
-.diff-inline-link:hover {
-    text-decoration: underline;
-}
-
-.diff-change-list {
-    margin: 0;
-    padding-left: 18px;
+.compare-about dd {
+    margin: 2px 0 0;
     color: var(--color-text-secondary);
-    font-size: 0.9em;
-}
-
-.diff-change-list li + li {
-    margin-top: 6px;
-}
-
-.diff-change-path {
-    font-family: "SFMono-Regular", "Cascadia Code", "Consolas", monospace;
-    color: var(--color-text);
-}
-
-.diff-change-values {
-    display: inline-flex;
-    flex-wrap: wrap;
-    gap: 6px;
-}
-
-.diff-change-before,
-.diff-change-after {
-    font-family: "SFMono-Regular", "Cascadia Code", "Consolas", monospace;
-    font-size: 0.92em;
-    padding: 1px 6px;
-    border-radius: 999px;
-    border: 1px solid var(--color-border);
-    background: var(--color-bg);
-}
-
-.diff-change-before {
-    color: var(--color-success);
-}
-
-.diff-change-after {
-    color: var(--color-failed);
-}
-
-.diff-detail-chip-pretty {
-    display: block;
-    margin: 0;
-    padding: 6px 8px;
-    border-radius: 8px;
-    max-width: 60ch;
-    white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
-
-.diff-config-snippet {
-    display: block;
-    margin: 0;
-    font-family: "SFMono-Regular", "Cascadia Code", "Consolas", monospace;
-    font-size: 0.85em;
-    line-height: 1.4;
-    white-space: pre;
+.compare-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    margin: 0 0 12px;
 }
-
-.diff-config-line {
-    display: grid;
-    grid-template-columns: auto 1.4ch minmax(0, 1fr);
-    column-gap: 8px;
-    padding: 1px 6px;
+.compare-note {
+    margin: 0 0 12px;
+    color: var(--color-text-secondary);
+    font-size: 0.9em;
+}
+#compare-result[aria-busy="true"] {
+    min-height: 6em;
+    opacity: 0.5;
+}
+.compare-added {
+    --change: var(--change-added);
+}
+.compare-removed {
+    --change: var(--change-removed);
+}
+.compare-changed {
+    --change: var(--change-changed);
+}
+.compare-same {
+    --change: var(--color-text-secondary);
+}
+.compare-badge {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--change) 15%, transparent);
+    color: var(--change);
+    font-size: 0.8em;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.compare-scroll {
+    max-height: 75vh;
+    overflow: auto;
+    border: 1px solid var(--color-border);
     border-radius: 4px;
 }
-
-.diff-config-line-number {
+.compare-scroll:focus-visible {
+    outline: 2px solid var(--color-accent);
+}
+.compare-table,
+.compare-lines {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.88em;
+}
+.compare-table {
+    table-layout: fixed;
+}
+.compare-table th:nth-child(2),
+.compare-table td:nth-child(2) {
+    width: 45%;
+}
+.compare-table th:nth-child(3),
+.compare-table td:nth-child(3) {
+    width: 8.5em;
+}
+.compare-table th,
+.compare-table td {
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--color-border);
+    text-align: left;
+    vertical-align: top;
+}
+.compare-table thead th {
+    position: sticky;
+    top: 0;
+    background: var(--color-surface);
     color: var(--color-text-secondary);
 }
-
-.diff-config-line-marker {
+.compare-table tbody th {
+    font-weight: 500;
+    overflow-wrap: anywhere;
+}
+.compare-table .compare-section th {
+    background: var(--color-bg);
+    color: var(--color-text-secondary);
+    font-size: 0.92em;
+    font-weight: 600;
+}
+.compare-count {
+    margin-left: 8px;
+    font-weight: 400;
+}
+@media (max-width: 640px) {
+    /* The box scrolls sideways rather than squeeze the names. */
+    .compare-table {
+        min-width: 560px;
+    }
+}
+.compare-values,
+.compare-lines {
+    font-family: "SFMono-Regular", "Cascadia Code", "Consolas", monospace;
+}
+.compare-values {
+    overflow-wrap: anywhere;
+}
+.compare-old {
     color: var(--color-text-secondary);
 }
-
-.diff-config-line-content {
-    color: var(--color-text);
+.compare-arrow {
+    margin: 0 8px;
+    color: var(--change);
 }
-
-.diff-config-snippet-before .diff-config-line-changed {
-    background: var(--color-failed-bg);
+.compare-lines td {
+    padding: 1px 8px;
+    white-space: pre;
 }
-
-.diff-config-snippet-before .diff-config-line-changed .diff-config-line-marker,
-.diff-config-snippet-before .diff-config-line-changed .diff-config-line-content {
-    color: var(--color-failed);
-}
-
-.diff-config-snippet-after .diff-config-line-changed {
-    background: var(--color-success-bg);
-}
-
-.diff-config-snippet-after .diff-config-line-changed .diff-config-line-marker,
-.diff-config-snippet-after .diff-config-line-changed .diff-config-line-content {
-    color: var(--color-success);
-}
-
-.diff-empty-state {
-    padding: 0 14px 14px;
+.compare-lines td:nth-child(-n + 2) {
+    width: 1%;
     color: var(--color-text-secondary);
+    text-align: right;
+    user-select: none;
 }
-
-.diff-empty-state-inline {
-    padding: 8px 0 0;
+.compare-lines td:nth-child(3) {
+    width: 1%;
+    color: var(--change);
+    font-weight: 600;
+}
+.compare-lines code {
+    font: inherit;
+}
+.compare-line:not(.compare-same) {
+    background: color-mix(in srgb, var(--change) 12%, transparent);
+}
+.compare-lines .compare-gap td {
+    width: auto;
+    padding: 4px 12px;
+    background: var(--color-bg);
+    color: var(--color-text-secondary);
+    text-align: left;
+}
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
 }
 
 /* ─── Flat list view ────────────────────────────────────────── */
@@ -4102,6 +4048,10 @@ a.prov-hash-link:hover {
 .landing-resources-table tbody tr:last-child th,
 .landing-resources-table tbody tr:last-child td {
     border-bottom: none;
+}
+
+#params-in-use {
+    overflow-x: auto;
 }
 
 .landing-note {

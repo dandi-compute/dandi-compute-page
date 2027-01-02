@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.21.1";
+const APP_VERSION = "1.22.0";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -59,7 +59,6 @@ const FULL_COMMIT_HASH_LENGTH = 40;
    dandi-compute/code name, which is still baked into the provenance of runs
    already published to the archive. */
 const DANDI_CODE_REPO_PATTERN = /github\.com\/dandi-compute\/(?:dandi-compute-core|code)(?:\/|$)/;
-const ROOT_DIFF_PATH_LABEL = "(root)";
 const COMMIT_HASH_PATTERN = new RegExp(`^[0-9a-f]{${MIN_SHORT_COMMIT_HASH_LENGTH},${FULL_COMMIT_HASH_LENGTH}}$`, "i");
 const REGISTERED_PARAMS_PATH = "src/dandi_compute_code/aind_ephys_pipeline/registries/registered_params.json";
 const REGISTERED_CONFIGS_PATH = "src/dandi_compute_code/aind_ephys_pipeline/registries/registered_configs.json";
@@ -100,7 +99,7 @@ let _openGroupKeys = new Set();
 const FLAT_RENDER_CHUNK = 200;
 let _flatRenderLimit = FLAT_RENDER_CHUNK;
 
-const ALLOWED_VIEW_MODES = new Set(["dashboard", "compare", "params", "curation", "archive", "issues", "status"]);
+const ALLOWED_VIEW_MODES = new Set(["dashboard", "params", "curation", "archive", "issues", "status"]);
 /* Views that render the shared filter banner over queue-state runs, so filter
    links and the filter form must carry their `view` param along. */
 const QUEUE_VIEW_MODES = new Set(["dashboard", "archive", "issues"]);
@@ -114,7 +113,6 @@ function syncTopNav(viewMode = parseViewMode()) {
     const navLinks = [
         { selector: '.site-view-toggle-link[href="./"]', mode: null },
         { selector: '.site-view-toggle-link[href="?view=dashboard"]', mode: "dashboard" },
-        { selector: '.site-view-toggle-link[href="?view=compare"]', mode: "compare" },
         { selector: '.site-view-toggle-link[href="?view=params"]', mode: "params" },
         { selector: '.site-view-toggle-link[href="?view=curation"]', mode: "curation" },
         { selector: '.site-view-toggle-link[href="?view=archive"]', mode: "archive" },
@@ -1925,6 +1923,7 @@ function normalizeRegistryEntries(registryEntries) {
                 alias,
                 md5: entry.md5.toLowerCase(),
                 path: entry.path,
+                description: typeof entry.description === "string" ? entry.description : "",
                 priority: alias === "default" ? 0 : REGISTRY_FALLBACK_ALIAS_PRIORITY,
             },
         ];
@@ -7509,45 +7508,6 @@ function renderRegistryLink(prefix, hash, registry, subdir) {
     return `${prefix}:&nbsp;<a class="src-link" href="${sourceUrl}" target="_blank" rel="noopener">${e(match.alias)}</a>`;
 }
 
-function uniqueRegistryEntries(registry) {
-    const entriesByHash = new Map();
-    for (const entry of registry) {
-        const key = `${entry.md5}\x00${entry.path}`;
-        const existing = entriesByHash.get(key);
-        const storedPriority = existing?.priority ?? REGISTRY_FALLBACK_ALIAS_PRIORITY;
-        const candidatePriority = entry.priority ?? REGISTRY_FALLBACK_ALIAS_PRIORITY;
-        if (
-            !existing ||
-            candidatePriority > storedPriority ||
-            (candidatePriority === storedPriority && entry.alias.localeCompare(existing.alias) < 0)
-        ) {
-            entriesByHash.set(key, entry);
-        }
-    }
-    return [...entriesByHash.values()].sort((a, b) => a.alias.localeCompare(b.alias));
-}
-
-function buildParamsCompareEntries() {
-    return [...PARAMS_REGISTRY]
-        .sort((a, b) => a.alias.localeCompare(b.alias))
-        .map((entry) => ({
-            key: entry.alias,
-            alias: entry.alias,
-            path: entry.path,
-            sourceUrl: codeRepoBlobUrl(`src/dandi_compute_code/aind_ephys_pipeline/params/${entry.path}`),
-        }));
-}
-
-function buildPairwiseComparisons(items) {
-    const pairs = [];
-    for (let i = 0; i < items.length; i++) {
-        for (let j = i + 1; j < items.length; j++) {
-            pairs.push([items[i], items[j]]);
-        }
-    }
-    return pairs;
-}
-
 function uniquePipelineEntries(runs) {
     return [...groupBy(runs, (run) => run.pipelineVersion).values()]
         .map((versions) => versions[0])
@@ -7581,7 +7541,8 @@ async function resolvePipelineCompareRef(version) {
     const versionText = String(version ?? "");
     const refs = pipelineCompareRefCandidates(versionText);
     if (refs.length === 0) {
-        return versionText;
+        // The pipeline's tags have no "v", which earlier jobs recorded.
+        return versionText.replace(/^v(?=\d)/, "");
     }
     for (const ref of refs) {
         if (ref.length === FULL_COMMIT_HASH_LENGTH) {
@@ -7647,7 +7608,10 @@ async function fetchPipelineCompareSummary(baseRef, headRef) {
             }
         );
         if (!resp.ok) {
-            return { kind: "error", message: `Unable to load pipeline compare details (HTTP ${resp.status}).` };
+            const message = [403, 429].includes(resp.status)
+                ? "GitHub allows only so many of these requests an hour, and they are used up for now."
+                : `Unable to load pipeline compare details (HTTP ${resp.status}).`;
+            return { kind: "error", message };
         }
         const data = await resp.json();
         return {
@@ -7663,287 +7627,8 @@ async function fetchPipelineCompareSummary(baseRef, headRef) {
     }
 }
 
-function renderNamedPairTable(
-    rowLabel,
-    leftColumnLabel,
-    rightColumnLabel,
-    leftCellHtml,
-    rightCellHtml,
-    leftColumnHtml = null,
-    rightColumnHtml = null
-) {
-    return `<div class="diff-detail-table-wrap">
-        <table class="diff-detail-table diff-detail-table-pair">
-            <thead>
-                <tr>
-                    <th class="diff-detail-corner" aria-hidden="true"></th>
-                    <th scope="col">${leftColumnHtml ?? e(leftColumnLabel)}</th>
-                    <th scope="col">${rightColumnHtml ?? e(rightColumnLabel)}</th>
-                </tr>
-            </thead>
-            <tbody>
-                <tr>
-                    <th scope="row" class="diff-detail-key">${e(rowLabel)}</th>
-                    <td>${leftCellHtml}</td>
-                    <td>${rightCellHtml}</td>
-                </tr>
-            </tbody>
-        </table>
-    </div>`;
-}
-
-function renderTextPairTable(rowLabel, leftLabel, rightLabel) {
-    const leftCellText = e(leftLabel);
-    const rightCellText = e(rightLabel);
-    return renderNamedPairTable(rowLabel, leftLabel, rightLabel, leftCellText, rightCellText);
-}
-
-function renderKeyValueTable(rows) {
-    return `<div class="diff-detail-table-wrap">
-        <table class="diff-detail-table">
-            <thead>
-                <tr>
-                    <th scope="col">Metric</th>
-                    <th scope="col">Value</th>
-                </tr>
-            </thead>
-            <tbody>${rows
-                .map(
-                    (row) => `<tr>
-                    <th scope="row" class="diff-detail-key">${e(row.label)}</th>
-                    <td>${row.valueHtml}</td>
-                </tr>`
-                )
-                .join("")}</tbody>
-        </table>
-    </div>`;
-}
-
-function renderTwoColumnTable(headers, rows) {
-    return `<div class="diff-detail-table-wrap">
-        <table class="diff-detail-table">
-            <thead>
-                <tr>
-                    <th scope="col">${e(headers[0])}</th>
-                    <th scope="col">${e(headers[1])}</th>
-                </tr>
-            </thead>
-            <tbody>${rows
-                .map(
-                    (row) => `<tr>
-                    <td>${row[0]}</td>
-                    <td>${row[1]}</td>
-                </tr>`
-                )
-                .join("")}</tbody>
-        </table>
-    </div>`;
-}
-
-function renderDiffInlineLink(url, label) {
-    return `<a class="diff-inline-link" href="${e(url)}" target="_blank" rel="noopener">${e(label)}</a>`;
-}
-
-function renderNamedDiffTable(
-    parameterLabel,
-    leftLabel,
-    rightLabel,
-    changes,
-    leftColumnHtml = null,
-    rightColumnHtml = null
-) {
-    if (changes.length === 0) {
-        return '<p class="diff-empty-state diff-empty-state-inline">No JSON differences detected.</p>';
-    }
-    return `<div class="diff-detail-table-wrap">
-        <table class="diff-detail-table">
-            <thead>
-                <tr>
-                    <th scope="col">${e(parameterLabel)}</th>
-                    <th scope="col">${leftColumnHtml ?? e(leftLabel)}</th>
-                    <th scope="col">${rightColumnHtml ?? e(rightLabel)}</th>
-                </tr>
-            </thead>
-            <tbody>${changes
-                .map(
-                    (change) => `<tr>
-                    <th scope="row" class="diff-detail-key diff-change-path">${e(change.path || ROOT_DIFF_PATH_LABEL)}</th>
-                    <td>${renderDiffCellValue(change.left, "diff-change-before")}</td>
-                    <td>${renderDiffCellValue(change.right, "diff-change-after")}</td>
-                </tr>`
-                )
-                .join("")}</tbody>
-        </table>
-    </div>`;
-}
-
-function renderDiffCellValue(value, sideClass) {
-    if (isPlainObject(value)) {
-        return `<pre class="diff-detail-chip ${sideClass} diff-detail-chip-pretty">${e(JSON.stringify(value, null, 2))}</pre>`;
-    }
-
-    const compactRenderedValue = renderDiffValue(value);
-    const shouldPrettyPrintJson = Array.isArray(value) && compactRenderedValue.length > 60;
-    const renderedValue = shouldPrettyPrintJson ? JSON.stringify(value, null, 2) : compactRenderedValue;
-    const tagName = shouldPrettyPrintJson ? "pre" : "span";
-    const prettyClass = shouldPrettyPrintJson ? " diff-detail-chip-pretty" : "";
-    return `<${tagName} class="diff-detail-chip ${sideClass}${prettyClass}">${e(renderedValue)}</${tagName}>`;
-}
-
-function renderConfigDiffTable(leftLabel, rightLabel, changes, leftColumnHtml = null, rightColumnHtml = null) {
-    if (changes.length === 0) {
-        return '<p class="diff-empty-state diff-empty-state-inline">No config differences detected.</p>';
-    }
-    return `<div class="diff-detail-table-wrap">
-        <table class="diff-detail-table">
-            <thead>
-                <tr>
-                    <th scope="col">Config snippet</th>
-                    <th scope="col">${leftColumnHtml ?? e(leftLabel)}</th>
-                    <th scope="col">${rightColumnHtml ?? e(rightLabel)}</th>
-                </tr>
-            </thead>
-            <tbody>${changes
-                .map(
-                    (change) => `<tr>
-                    <th scope="row" class="diff-detail-key diff-change-path">${e(change.path || ROOT_DIFF_PATH_LABEL)}</th>
-                    <td>${renderConfigSnippet(change.left, "before")}</td>
-                    <td>${renderConfigSnippet(change.right, "after")}</td>
-                </tr>`
-                )
-                .join("")}</tbody>
-        </table>
-    </div>`;
-}
-
-function renderConfigSnippet(snippetText, side) {
-    const lines = (snippetText ?? "").split("\n");
-    return `<code class="diff-config-snippet diff-config-snippet-${e(side)}">${lines
-        .map((line) => {
-            const match = line.match(/^(\s*\d+)\s*([ +-])(.*)$/);
-            const lineNumber = match ? match[1] : "";
-            const marker = match ? match[2] : " ";
-            const content = match ? match[3].replace(/^ /, "") : line;
-            const isChanged = marker === "+" || marker === "-";
-            return `<span class="diff-config-line${isChanged ? " diff-config-line-changed" : ""}">
-                <span class="diff-config-line-number">${e(lineNumber)}</span>
-                <span class="diff-config-line-marker">${e(marker === " " ? "·" : marker)}</span>
-                <span class="diff-config-line-content">${e(content)}</span>
-            </span>`;
-        })
-        .join("")}</code>`;
-}
-
-function renderPipelineCompareBody(baseVersion, headVersion, summary) {
-    if (summary?.kind === "same-ref") {
-        return '<p class="diff-empty-state diff-empty-state-inline">No distinct pipeline repository commit comparison is available for this version pair.</p>';
-    }
-    if (summary?.kind === "error") {
-        return `<p class="diff-empty-state diff-empty-state-inline">${e(summary.message)}</p>`;
-    }
-    const summaryRows = [
-        {
-            label: "Commits",
-            valueHtml: e(`${summary.totalCommits} commit${summary.totalCommits !== 1 ? "s" : ""}`),
-        },
-        {
-            label: "Files",
-            valueHtml: e(`${summary.files.length} file${summary.files.length !== 1 ? "s" : ""}`),
-        },
-    ];
-    if (summary.aheadBy) {
-        summaryRows.push({
-            label: "Ahead",
-            valueHtml: e(`${summary.aheadBy} commit${summary.aheadBy !== 1 ? "s" : ""} ahead in comparison`),
-        });
-    }
-    if (summary.behindBy) {
-        summaryRows.push({
-            label: "Behind",
-            valueHtml: e(`${summary.behindBy} commit${summary.behindBy !== 1 ? "s" : ""} behind in comparison`),
-        });
-    }
-    const summaryTable = renderKeyValueTable(summaryRows);
-    const commitItems =
-        summary.commits.length > 0
-            ? renderTwoColumnTable(
-                  ["Commit", "Message"],
-                  summary.commits.map((commit) => {
-                      const message = String(commit?.commit?.message ?? "").split("\n")[0] || "(no commit message)";
-                      return [
-                          `<span class="diff-change-path">${e(String(commit?.sha ?? "").slice(0, 7) || "commit")}</span>`,
-                          e(message),
-                      ];
-                  })
-              )
-            : '<p class="diff-empty-state diff-empty-state-inline">No commit metadata returned.</p>';
-    const fileItems =
-        summary.files.length > 0
-            ? renderTwoColumnTable(
-                  ["File", "Status"],
-                  summary.files.map((file) => [
-                      `<span class="diff-change-path">${e(file.filename ?? "(unknown file)")}</span>`,
-                      e(file.status ?? "changed"),
-                  ])
-              )
-            : '<p class="diff-empty-state diff-empty-state-inline">No changed files were returned.</p>';
-    const baseLabel = baseVersion.replace(/\+/g, "-");
-    const headLabel = headVersion.replace(/\+/g, "-");
-    return `<div class="diff-pair-card">
-        ${renderTextPairTable("Pipeline version", baseLabel, headLabel)}
-        ${summaryTable}
-        ${commitItems}
-        ${fileItems}
-    </div>`;
-}
-
-async function buildPipelineDiffPairs(runs) {
-    const compareEntries = await buildPipelineCompareEntries(runs);
-    return Promise.all(
-        buildPairwiseComparisons(compareEntries).map(async ([base, head]) => {
-            const compareUrl = `${PIPELINE_REPO_URL}/compare/${encodeURIComponent(base.compareRef)}...${encodeURIComponent(head.compareRef)}`;
-            return {
-                pipelineName: base.pipelineName,
-                baseVersion: base.pipelineVersion,
-                headVersion: head.pipelineVersion,
-                compareUrl,
-                modalHtml: renderPipelineCompareBody(
-                    base.pipelineVersion,
-                    head.pipelineVersion,
-                    await fetchPipelineCompareSummary(base.compareRef, head.compareRef)
-                ),
-            };
-        })
-    );
-}
-
 function isPlainObject(value) {
     return Object.prototype.toString.call(value) === "[object Object]";
-}
-
-function collectJsonDiffs(left, right, path = []) {
-    if (Array.isArray(left) && Array.isArray(right)) {
-        const maxLength = Math.max(left.length, right.length);
-        return Array.from({ length: maxLength }, (_, index) =>
-            collectJsonDiffs(left[index], right[index], [...path, index])
-        )
-            .flat()
-            .filter(Boolean);
-    }
-    if (isPlainObject(left) && isPlainObject(right)) {
-        return [...new Set([...Object.keys(left), ...Object.keys(right)])]
-            .sort(FILTER_VALUE_COLLATOR.compare)
-            .flatMap((key) => collectJsonDiffs(left[key], right[key], [...path, key]))
-            .filter(Boolean);
-    }
-    const leftText = JSON.stringify(left);
-    const rightText = JSON.stringify(right);
-    if (leftText === rightText) return [];
-    return [{ path: path.join("."), left, right }];
-}
-
-function renderDiffValue(value) {
-    return value === undefined ? "undefined" : JSON.stringify(value);
 }
 
 async function fetchRegistryFile(path, subdir, kindLabel) {
@@ -7954,220 +7639,445 @@ async function fetchRegistryFile(path, subdir, kindLabel) {
     return resp;
 }
 
-async function buildParamsDiffPairs() {
-    const paramsEntries = buildParamsCompareEntries();
-    const paramsWithJson = await Promise.all(
-        paramsEntries.map(async (entry) => ({
-            ...entry,
-            json: await (await fetchRegistryFile(entry.path, "params", "params")).json(),
-        }))
-    );
-    return buildPairwiseComparisons(paramsWithJson).map(([base, head]) => ({
-        baseAlias: base.alias,
-        headAlias: head.alias,
-        baseSourceUrl: base.sourceUrl,
-        headSourceUrl: head.sourceUrl,
-        changes: collectJsonDiffs(base.json, head.json),
-    }));
+/* ─── Params page: the Compare tab ──────────────────────────── */
+// Compares two registered files or pipeline versions, after the comparison of
+// software environments on NeurodataWithoutBorders/nwb-benchmarks-dashboard:
+// From and To lists, one column of old → new values, and a badge and a count
+// for each kind of change. The address holds what is compared.
+const AIND_PIPELINE_NAME = "aind+ephys";
+const VERSION_COLLATOR = new Intl.Collator("en", { numeric: true });
+const COMPARE_CHANGE_MARKS = { added: "+", removed: "−", changed: "~", same: "" };
+
+// Each kind's `loadChoices` resolves to what its lists offer, newest first:
+// { id, names, label, inUse, description, sourceUrl }. `compare` resolves to
+// what `render` shows of two of them.
+const COMPARE_KINDS = {
+    params: {
+        label: "Parameter sets",
+        hideSameLabel: "Hide unchanged parameters",
+        loadChoices: loadParamsChoices,
+        compare: compareParamsFiles,
+        render: renderParamsComparison,
+    },
+    config: {
+        label: "Cluster configs",
+        hideSameLabel: "Hide unchanged lines",
+        loadChoices: loadConfigChoices,
+        compare: compareConfigFiles,
+        render: renderConfigComparison,
+    },
+    pipeline: {
+        label: "Pipeline versions",
+        hideSameLabel: null,
+        loadChoices: loadPipelineChoices,
+        compare: comparePipelineVersions,
+        render: renderPipelineComparison,
+    },
+};
+
+const pluralize = (count, noun) => `${count.toLocaleString("en-US")} ${noun}${count === 1 ? "" : "s"}`;
+
+// A registry can name one file several times, as "default" and "default-v1.5.3".
+// The file is offered once, and its versioned name, which never moves on to
+// another file, goes in the address.
+function registryChoices(registry, { subdir, versionedName, inUse }) {
+    const useOrder = (choice) => inUse.findIndex((name) => choice.names.includes(name));
+    const choices = [...groupBy(registry, (entry) => entry.md5).values()].reverse().map((entries) => {
+        const names = entries.map((entry) => entry.alias);
+        const versioned = entries.find((entry) => versionedName.test(entry.alias)) ?? entries[0];
+        const others = names.filter((name) => name !== versioned.alias);
+        return {
+            id: versioned.alias,
+            names,
+            label: others.length > 0 ? `${others.join(", ")} (${versioned.alias})` : versioned.alias,
+            inUse: names.some((name) => inUse.includes(name)),
+            description: versioned.description,
+            path: versioned.path,
+            sourceUrl: codeRepoBlobUrl(`src/dandi_compute_code/aind_ephys_pipeline/${subdir}/${versioned.path}`),
+        };
+    });
+    const used = choices.filter((choice) => choice.inUse).sort((a, b) => useOrder(a) - useOrder(b));
+    return [...used, ...choices.filter((choice) => !choice.inUse)];
 }
 
-function collectTextDiffs(leftText, rightText) {
-    const leftLines = (leftText ?? "").split("\n");
-    const rightLines = (rightText ?? "").split("\n");
-    const maxLength = Math.max(leftLines.length, rightLines.length);
-    const changedLineIndexes = [];
-    for (let index = 0; index < maxLength; index += 1) {
-        if (leftLines[index] !== rightLines[index]) {
-            changedLineIndexes.push(index);
-        }
-    }
-    if (changedLineIndexes.length === 0) return [];
-    const contextWindows = changedLineIndexes
-        .map((changedLineIndex) => ({
-            start: Math.max(0, changedLineIndex - 3),
-            end: Math.min(maxLength - 1, changedLineIndex + 3),
+// The keys of the parameter sets the queue runs every qualifying asset with.
+async function fetchParamsInUse() {
+    const params = (await fetchQueueConfig())?.pipelines?.[AIND_PIPELINE_NAME]?.params;
+    return Array.isArray(params) ? params.filter((key) => typeof key === "string") : [];
+}
+
+async function loadParamsChoices() {
+    const [inUse] = await Promise.all([fetchParamsInUse(), ensureRegistriesLoaded()]);
+    return registryChoices(PARAMS_REGISTRY, { subdir: "params", versionedName: /-v\d/, inUse });
+}
+
+async function loadConfigChoices() {
+    await ensureRegistriesLoaded();
+    return registryChoices(CONFIG_REGISTRY, { subdir: "configs", versionedName: /^v\d+$/, inUse: ["default"] });
+}
+
+// The versions of the AIND pipeline that jobs ran with. The LFP pipeline's
+// versions are those of dandi-compute-core, which has no tags to compare.
+async function loadPipelineChoices() {
+    const runs = parseQueueEntries(await fetchQueueState()).filter((run) => run.pipelineName === AIND_PIPELINE_NAME);
+    const label = (version) => version.replace(/^v(?=\d)/, "");
+    return (await buildPipelineCompareEntries(runs))
+        .map(({ pipelineVersion, compareRef }) => ({
+            id: label(pipelineVersion),
+            names: [label(pipelineVersion)],
+            label: label(pipelineVersion),
+            inUse: false,
+            description: `${pluralize(runs.filter((run) => label(run.pipelineVersion) === label(pipelineVersion)).length, "job")} in the queue use this version.`,
+            ref: compareRef,
+            sourceUrl: `${PIPELINE_REPO_URL}/tree/${encodeURIComponent(compareRef)}`,
         }))
-        .sort((a, b) => a.start - b.start);
-    const mergedWindows = [];
-    for (const window of contextWindows) {
-        const previous = mergedWindows[mergedWindows.length - 1];
-        if (!previous || window.start > previous.end + 1) {
-            mergedWindows.push({ ...window });
-            continue;
-        }
-        previous.end = Math.max(previous.end, window.end);
+        .sort((a, b) => VERSION_COLLATOR.compare(b.id, a.id));
+}
+
+// The two files' settings by their dotted path, in file order. A list is one
+// value, so that a changed item does not shift the ones after it.
+function flattenParams(value, path = []) {
+    if (isPlainObject(value) && (Object.keys(value).length > 0 || path.length === 0)) {
+        return Object.entries(value).flatMap(([key, child]) => flattenParams(child, [...path, key]));
     }
-    return mergedWindows.map(({ start, end }) => {
-        const lineNumberWidth = String(end + 1).length;
-        const leftSnippet = [];
-        const rightSnippet = [];
-        for (let index = start; index <= end; index += 1) {
-            const left = leftLines[index] ?? "";
-            const right = rightLines[index] ?? "";
-            const lineNumber = String(index + 1).padStart(lineNumberWidth, " ");
-            const isChanged = leftLines[index] !== rightLines[index];
-            leftSnippet.push(`${lineNumber} ${isChanged ? "-" : " "} ${left}`);
-            rightSnippet.push(`${lineNumber} ${isChanged ? "+" : " "} ${right}`);
-        }
+    return [{ path, value }];
+}
+
+function compareParams(from, to) {
+    const before = new Map(flattenParams(from).map((leaf) => [leaf.path.join("."), leaf]));
+    const after = new Map(flattenParams(to).map((leaf) => [leaf.path.join("."), leaf]));
+    return [...new Set([...after.keys(), ...before.keys()])].map((key) => {
+        const { path } = after.get(key) ?? before.get(key);
+        const [old, now] = [before.get(key)?.value, after.get(key)?.value];
+        let change = "changed";
+        if (!before.has(key)) change = "added";
+        else if (!after.has(key)) change = "removed";
+        else if (JSON.stringify(old) === JSON.stringify(now)) change = "same";
         return {
-            path: start === end ? `line ${start + 1}` : `lines ${start + 1}-${end + 1}`,
-            left: leftSnippet.join("\n"),
-            right: rightSnippet.join("\n"),
+            path: key,
+            section: path.length > 1 ? path[0] : "General",
+            name: path.slice(path.length > 1 ? 1 : 0).join("."),
+            from: old,
+            to: now,
+            change,
         };
     });
 }
 
-async function buildConfigDiffPairs() {
-    const configEntries = uniqueRegistryEntries(CONFIG_REGISTRY);
-    const configWithText = await Promise.all(
-        configEntries.map(async (entry) => ({
-            ...entry,
-            sourceUrl: codeRepoBlobUrl(`src/dandi_compute_code/aind_ephys_pipeline/configs/${entry.path}`),
-            text: await (await fetchRegistryFile(entry.path, "configs", "config")).text(),
-        }))
-    );
-    return buildPairwiseComparisons(configWithText).map(([base, head]) => ({
-        baseAlias: base.alias,
-        headAlias: head.alias,
-        baseSourceUrl: base.sourceUrl,
-        headSourceUrl: head.sourceUrl,
-        changes: collectTextDiffs(base.text, head.text),
-    }));
+// The lines of two texts in order, each in both ("same") or in one of them,
+// with its line number in each: their longest common subsequence.
+function compareLines(fromText, toText) {
+    const from = fromText.replace(/\n$/, "").split("\n");
+    const to = toText.replace(/\n$/, "").split("\n");
+    const common = Array.from({ length: from.length + 1 }, () => new Array(to.length + 1).fill(0));
+    for (let i = from.length - 1; i >= 0; i--) {
+        for (let j = to.length - 1; j >= 0; j--) {
+            common[i][j] = from[i] === to[j] ? common[i + 1][j + 1] + 1 : Math.max(common[i + 1][j], common[i][j + 1]);
+        }
+    }
+    const lines = [];
+    let [i, j] = [0, 0];
+    while (i < from.length || j < to.length) {
+        if (i < from.length && j < to.length && from[i] === to[j]) {
+            lines.push({ change: "same", from: ++i, to: ++j, text: to[j - 1] });
+        } else if (j >= to.length || (i < from.length && common[i + 1][j] >= common[i][j + 1])) {
+            lines.push({ change: "removed", from: ++i, to: null, text: from[i - 1] });
+        } else {
+            lines.push({ change: "added", from: null, to: ++j, text: to[j - 1] });
+        }
+    }
+    return lines;
 }
 
-function renderDiffMatrix(entries, renderHeaderCell, renderBodyCell) {
-    if (entries.length < 2) return "";
-    const columnEntries = entries.slice(0, -1);
-    const columnHeaders = columnEntries
-        .map((entry) => `<th scope="col" class="diff-matrix-col-header">${renderHeaderCell(entry)}</th>`)
+async function compareParamsFiles(from, to) {
+    const files = [from, to].map(async ({ path }) => (await fetchRegistryFile(path, "params", "params")).json());
+    const [before, after] = await Promise.all(files);
+    return compareParams(before, after);
+}
+
+async function compareConfigFiles(from, to) {
+    const files = [from, to].map(async ({ path }) => (await fetchRegistryFile(path, "configs", "config")).text());
+    const [before, after] = await Promise.all(files);
+    return compareLines(before, after);
+}
+
+function comparePipelineVersions(from, to) {
+    return fetchPipelineCompareSummary(from.ref, to.ref);
+}
+
+function renderChangeBadge(change, label = change) {
+    const mark = COMPARE_CHANGE_MARKS[change];
+    return `<span class="compare-badge compare-${change}">${mark ? `${mark} ` : ""}${e(label)}</span>`;
+}
+
+// A sentence, then a chip counting each kind of change there is.
+function renderCompareSummary(text, items) {
+    const chips = ["changed", "added", "removed"]
+        .map((change) => [change, items.filter((item) => item.change === change).length])
+        .filter(([, count]) => count > 0)
+        .map(([change, count]) => renderChangeBadge(change, `${count} ${change}`));
+    return `<p class="compare-summary"><strong>${e(text)}</strong>${chips.join("")}</p>`;
+}
+
+const renderCompareNote = (text) => `<p class="compare-note">${e(text)}</p>`;
+
+function renderCompareValue(value) {
+    if (value === undefined) return "–";
+    return Array.isArray(value)
+        ? `[${value.map((item) => JSON.stringify(item)).join(", ")}]`
+        : String(JSON.stringify(value));
+}
+
+function renderParamsRow(row) {
+    const values =
+        row.change === "same"
+            ? `<span class="compare-old">${e(renderCompareValue(row.to))}</span>`
+            : `<span class="compare-old">${e(renderCompareValue(row.from))}</span><span class="compare-arrow compare-${row.change}">→</span><strong>${e(renderCompareValue(row.to))}</strong>`;
+    return `<tr><th scope="row" title="${e(row.path)}">${e(row.name)}</th><td class="compare-values">${values}</td><td>${renderChangeBadge(row.change)}</td></tr>`;
+}
+
+function renderParamsComparison(rows, { from, to, hideSame }) {
+    const differing = rows.filter((row) => row.change !== "same");
+    const shown = hideSame ? differing : rows;
+    const text =
+        differing.length === 0
+            ? `These two sets have the same ${rows.length.toLocaleString("en-US")} parameters.`
+            : `${differing.length.toLocaleString("en-US")} of ${pluralize(rows.length, "parameter")} ${differing.length === 1 ? "differs" : "differ"}`;
+    const summary = renderCompareSummary(text, rows);
+    if (shown.length === 0) return summary;
+    const sections = [...groupBy(shown, (row) => row.section)]
+        .map(
+            ([section, members]) =>
+                `<tbody><tr class="compare-section"><th colspan="3" scope="colgroup">${e(section)}<span class="compare-count">${members.length}</span></th></tr>${members.map(renderParamsRow).join("")}</tbody>`
+        )
         .join("");
-    const bodyRows = entries
-        .map((rowEntry, rowIndex) => {
-            const cells = columnEntries
-                .map((columnEntry, columnIndex) => {
-                    if (rowIndex <= columnIndex) {
-                        return '<td class="diff-matrix-cell diff-matrix-cell-empty" aria-hidden="true"></td>';
-                    }
-                    return `<td class="diff-matrix-cell">${renderBodyCell(columnEntry, rowEntry)}</td>`;
-                })
-                .join("");
-            return `<tr>
-                <th scope="row" class="diff-matrix-row-header">${renderHeaderCell(rowEntry)}</th>
-                ${cells}
-            </tr>`;
+    return `${summary}<div class="compare-scroll" tabindex="0" role="region" aria-label="Parameters"><table class="compare-table"><thead><tr><th scope="col">Parameter</th><th scope="col">${e(from.id)} → ${e(to.id)}</th><th scope="col">Change</th></tr></thead>${sections}</table></div>`;
+}
+
+// The changed lines with three lines around them, or every line.
+function renderConfigComparison(lines, { hideSame }) {
+    const CONTEXT_LINES = 3;
+    const differing = lines.filter((line) => line.change !== "same");
+    const text =
+        differing.length === 0
+            ? "These two configs are the same."
+            : `${pluralize(differing.length, "line")} ${differing.length === 1 ? "differs" : "differ"}`;
+    const summary = renderCompareSummary(text, lines);
+    const near = new Set(
+        lines.flatMap((line, index) =>
+            line.change === "same"
+                ? []
+                : Array.from({ length: 2 * CONTEXT_LINES + 1 }, (_, offset) => index + offset - CONTEXT_LINES)
+        )
+    );
+    const shown = lines.map((line, index) => ({ line, index })).filter(({ index }) => !hideSame || near.has(index));
+    if (shown.length === 0) return summary;
+    const rows = shown
+        .map(({ line, index }, position) => {
+            const skipped = index - (position > 0 ? shown[position - 1].index + 1 : 0);
+            const gap =
+                skipped > 0
+                    ? `<tr class="compare-gap"><td colspan="4">${pluralize(skipped, "unchanged line")}</td></tr>`
+                    : "";
+            return `${gap}<tr class="compare-line compare-${line.change}"><td>${line.from ?? ""}</td><td>${line.to ?? ""}</td><td>${COMPARE_CHANGE_MARKS[line.change]}</td><td><code>${e(line.text)}</code></td></tr>`;
         })
         .join("");
-    return `<div class="diff-matrix-wrap">
-        <table class="diff-matrix">
-            <thead>
-                <tr>
-                    <th class="diff-matrix-corner" aria-hidden="true"></th>
-                    ${columnHeaders}
-                </tr>
-            </thead>
-            <tbody>${bodyRows}</tbody>
-        </table>
-    </div>`;
+    return `${summary}<div class="compare-scroll" tabindex="0" role="region" aria-label="Config lines"><table class="compare-lines"><thead class="visually-hidden"><tr><th scope="col">Line before</th><th scope="col">Line after</th><th scope="col">Change</th><th scope="col">Text</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
-function renderDiffModalTrigger(label, bodyHtml, title = null) {
-    const titleAttr = title ? ` data-modal-title="${e(title)}"` : "";
-    return `<button type="button" class="diff-cell-trigger" aria-haspopup="dialog" data-modal-html="${e(bodyHtml)}"${titleAttr}>
-        <span class="diff-cell-trigger-label">${e(label)}</span>
-    </button>`;
+const PIPELINE_FILE_CHANGES = { added: "added", removed: "removed" };
+
+function renderPipelineComparison(summary, { from, to }) {
+    const compareUrl = `${PIPELINE_REPO_URL}/compare/${encodeURIComponent(from.ref)}...${encodeURIComponent(to.ref)}`;
+    const link = `<p class="compare-note"><a href="${e(compareUrl)}" target="_blank" rel="noopener">View this comparison on GitHub ↗</a></p>`;
+    if (summary.kind === "error") return renderCompareNote(summary.message) + link;
+    if (summary.kind === "same-ref") return renderCompareNote("These two versions are the same commit.");
+    if (summary.aheadBy === 0 && summary.behindBy > 0) {
+        return renderCompareNote(`${to.label} came before ${from.label}. Swap the two to see what changed.`) + link;
+    }
+    const files = summary.files.map((file) => ({
+        name: file.filename ?? "(unknown file)",
+        change: PIPELINE_FILE_CHANGES[file.status] ?? "changed",
+        lines: `+${Number(file.additions ?? 0)} −${Number(file.deletions ?? 0)}`,
+    }));
+    const text = `${pluralize(summary.totalCommits, "commit")}, ${pluralize(files.length, "file")} changed`;
+    const fileRows = files
+        .map(
+            (file) =>
+                `<tr><th scope="row">${e(file.name)}</th><td class="compare-values">${file.lines}</td><td>${renderChangeBadge(file.change)}</td></tr>`
+        )
+        .join("");
+    const commitRows = summary.commits
+        .map((commit) => {
+            const sha = String(commit?.sha ?? "");
+            const message = String(commit?.commit?.message ?? "").split("\n")[0] || "(no commit message)";
+            return `<tr><th scope="row"><a href="${e(`${PIPELINE_REPO_URL}/commit/${encodeURIComponent(sha)}`)}" target="_blank" rel="noopener">${e(sha.slice(0, 7))}</a></th><td colspan="2">${e(message)}</td></tr>`;
+        })
+        .join("");
+    const section = (title, count, rows) =>
+        rows
+            ? `<tbody><tr class="compare-section"><th colspan="3" scope="colgroup">${title}<span class="compare-count">${count}</span></th></tr>${rows}</tbody>`
+            : "";
+    return `${renderCompareSummary(text, files)}${link}<div class="compare-scroll" tabindex="0" role="region" aria-label="Commits and files"><table class="compare-table">${section("Commits", summary.commits.length, commitRows)}${section("Files", files.length, fileRows)}</table></div>`;
 }
 
-function renderDiffPage(data) {
-    const configEntries = data.configEntries ?? [];
-    const configPairMap = data.configPairMap ?? new Map();
-    const pipelineHtml =
-        data.pipelineEntries.length > 1
-            ? renderDiffMatrix(
-                  data.pipelineEntries,
-                  (entry) => renderPipelineInfo(entry.pipelineName, entry.pipelineVersion),
-                  (baseEntry, headEntry) => {
-                      const pair = data.pipelinePairMap.get(`${baseEntry.key}\x00${headEntry.key}`);
-                      if (!pair) return "";
-                      return renderDiffModalTrigger("View compare", pair.modalHtml);
-                  }
-              )
-            : '<p class="diff-empty-state">Only one distinct pipeline repository revision is currently present, so there are no pipeline comparisons to show.</p>';
-    const paramsHtml =
-        data.paramsEntries.length > 1
-            ? renderDiffMatrix(
-                  data.paramsEntries,
-                  (entry) => renderDiffInlineLink(entry.sourceUrl, entry.alias),
-                  (baseEntry, headEntry) => {
-                      const pair = data.paramsPairMap.get(`${baseEntry.key}\x00${headEntry.key}`);
-                      const pairChanges = pair?.changes ?? [];
-                      const baseLinkHtml = renderDiffInlineLink(baseEntry.sourceUrl, baseEntry.alias);
-                      const headLinkHtml = renderDiffInlineLink(headEntry.sourceUrl, headEntry.alias);
-                      const bodyHtml = `<div class="diff-pair-card">
-                            ${renderNamedDiffTable(
-                                "Parameter",
-                                baseEntry.alias,
-                                headEntry.alias,
-                                pairChanges,
-                                baseLinkHtml,
-                                headLinkHtml
-                            )}
-                        </div>`;
-                      const buttonLabel =
-                          pairChanges.length > 0
-                              ? `View ${pairChanges.length} change${pairChanges.length !== 1 ? "s" : ""}`
-                              : "View diff";
-                      return renderDiffModalTrigger(buttonLabel, bodyHtml);
-                  }
-              )
-            : '<p class="diff-empty-state">No registered params files were found.</p>';
-    const configHtml =
-        configEntries.length > 1
-            ? renderDiffMatrix(
-                  configEntries,
-                  (entry) => renderDiffInlineLink(entry.sourceUrl, entry.alias),
-                  (baseEntry, headEntry) => {
-                      const pair = configPairMap.get(`${baseEntry.key}\x00${headEntry.key}`);
-                      const pairChanges = pair?.changes ?? [];
-                      const baseLinkHtml = renderDiffInlineLink(baseEntry.sourceUrl, baseEntry.alias);
-                      const headLinkHtml = renderDiffInlineLink(headEntry.sourceUrl, headEntry.alias);
-                      const bodyHtml = `<div class="diff-pair-card">
-                            ${renderConfigDiffTable(
-                                baseEntry.alias,
-                                headEntry.alias,
-                                pairChanges,
-                                baseLinkHtml,
-                                headLinkHtml
-                            )}
-                        </div>`;
-                      const buttonLabel =
-                          pairChanges.length > 0
-                              ? `View ${pairChanges.length} change${pairChanges.length !== 1 ? "s" : ""}`
-                              : "View diff";
-                      return renderDiffModalTrigger(buttonLabel, bodyHtml);
-                  }
-              )
-            : '<p class="diff-empty-state">No registered config files were found.</p>';
+// What the address asks to compare. Without a pair, the first two sets in use,
+// or else the newest version with the one before it.
+function parseCompareState(search = window.location.search) {
+    const params = new URLSearchParams(search);
+    const kind = Object.hasOwn(COMPARE_KINDS, params.get("what")) ? params.get("what") : "params";
+    return { kind, from: params.get("from"), to: params.get("to"), hideSame: params.get("all") !== "1" };
+}
 
-    return `<div class="diff-page">
-    <section class="diff-section">
-        <div class="diff-section-banner">
-            Pipeline GitHub compares
-        </div>
-        ${pipelineHtml}
-    </section>
-    <section class="diff-section">
-        <div class="diff-section-banner">
-            Registered params JSON diffs
-        </div>
-        ${paramsHtml}
-    </section>
-    <section class="diff-section">
-        <div class="diff-section-banner">
-            Registered config diffs
-        </div>
-        ${configHtml}
-    </section>
-</div>`;
+function chooseComparedPair(choices, { from = null, to = null } = {}) {
+    const find = (name) => choices.find((choice) => choice.names.includes(name));
+    const twoInUse = choices.filter((choice) => choice.inUse).length > 1;
+    const [defaultFrom, defaultTo] = twoInUse ? choices : [choices[1], choices[0]];
+    const chosenFrom = find(from) ?? defaultFrom;
+    const chosenTo = [find(to), defaultTo, defaultFrom].find((choice) => choice && choice !== chosenFrom);
+    return { from: chosenFrom, to: chosenTo };
+}
+
+function renderCompareOptions(choices, selected) {
+    const option = (choice) =>
+        `<option value="${e(choice.id)}"${choice === selected ? " selected" : ""}>${e(choice.label)}</option>`;
+    const used = choices.filter((choice) => choice.inUse);
+    const others = choices.filter((choice) => !choice.inUse);
+    if (used.length === 0 || others.length === 0) return choices.map(option).join("");
+    return `<optgroup label="In use">${used.map(option).join("")}</optgroup><optgroup label="Other registered files">${others.map(option).join("")}</optgroup>`;
+}
+
+// A description from a registry, whose `code` marks become elements.
+const renderRegistryText = (text) => e(text ?? "").replace(/`([^`]+)`/g, "<code>$1</code>");
+
+function renderComparedChoice(title, choice) {
+    return `<div><dt>${title}: <a href="${e(choice.sourceUrl)}" target="_blank" rel="noopener">${e(choice.label)} ↗</a></dt><dd>${renderRegistryText(choice.description)}</dd></div>`;
+}
+
+function renderCompareShell({ kind, hideSame }) {
+    const kinds = Object.entries(COMPARE_KINDS)
+        .map(
+            ([key, { label }]) =>
+                `<a class="page-tab"${key === kind ? ' aria-current="true"' : ""} href="${e(paramsTabUrl("compare", key === "params" ? {} : { what: key }))}">${e(label)}</a>`
+        )
+        .join("");
+    const { hideSameLabel } = COMPARE_KINDS[kind];
+    return `<section class="compare-card">
+    <nav class="page-tabs compare-kinds" aria-label="What to compare">${kinds}</nav>
+    <div class="compare-pickers">
+        <label class="compare-picker"><span>From</span><select id="compare-from" disabled><option>Loading…</option></select></label>
+        <button type="button" id="compare-swap" class="params-toolbar-btn" aria-label="Swap From and To" title="Swap From and To" disabled>⇄</button>
+        <label class="compare-picker"><span>To</span><select id="compare-to" disabled><option>Loading…</option></select></label>
+        ${hideSameLabel ? `<label class="compare-toggle"><input type="checkbox" id="compare-hide-same"${hideSame ? " checked" : ""}> ${hideSameLabel}</label>` : ""}
+        ${kind === "params" ? `<button type="button" id="compare-download" class="params-toolbar-btn" disabled>Download TSV</button>` : ""}
+    </div>
+    <dl id="compare-about" class="compare-about"></dl>
+    <div id="compare-result" aria-live="polite" aria-busy="true"></div>
+</section>`;
+}
+
+// The compared parameters as a table to download, unchanged ones included if shown.
+function paramsComparisonTsv(rows, { from, to, hideSame }) {
+    const cell = (value) => (value === undefined ? "" : String(JSON.stringify(value)).replace(/\t/g, " "));
+    const lines = rows
+        .filter((row) => !hideSame || row.change !== "same")
+        .map((row) => [row.path, cell(row.from), cell(row.to), row.change]);
+    return [["parameter", from.id, to.id, "change"], ...lines].map((line) => `${line.join("\t")}\n`).join("");
+}
+
+function downloadText(fileName, text, type) {
+    const url = URL.createObjectURL(new Blob([text], { type }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = fileName;
+    link.click();
+    URL.revokeObjectURL(url);
+}
+
+async function initCompareTab(container) {
+    const state = parseCompareState();
+    const { kind } = state;
+    const { loadChoices, compare, render } = COMPARE_KINDS[kind];
+    container.innerHTML = renderCompareShell(state);
+    const element = (id) => container.querySelector(`#compare-${id}`);
+    const resultEl = element("result");
+
+    let choices = [];
+    try {
+        choices = await loadChoices();
+        if (choices.length < 2) throw new Error("There are not two of them to compare.");
+    } catch (err) {
+        resultEl.innerHTML = renderCompareNote(
+            `Could not load the ${COMPARE_KINDS[kind].label.toLowerCase()}. ${err?.message ?? ""}`
+        );
+        resultEl.removeAttribute("aria-busy");
+        return;
+    }
+
+    let pair = chooseComparedPair(choices, state);
+    let result = null;
+    let generation = 0;
+    const shown = () => ({ ...pair, hideSame: state.hideSame });
+
+    function writeAddress() {
+        const params = { from: pair.from.id, to: pair.to.id };
+        if (kind !== "params") params.what = kind;
+        if (!state.hideSame) params.all = "1";
+        window.history.replaceState(null, "", paramsTabUrl("compare", params));
+    }
+
+    function drawResult() {
+        resultEl.innerHTML = render(result, shown());
+        resultEl.removeAttribute("aria-busy");
+        if (element("download")) element("download").disabled = false;
+    }
+
+    async function load() {
+        const current = ++generation;
+        element("from").innerHTML = renderCompareOptions(choices, pair.from);
+        element("to").innerHTML = renderCompareOptions(
+            choices.filter((choice) => choice !== pair.from),
+            pair.to
+        );
+        element("about").innerHTML = renderComparedChoice("From", pair.from) + renderComparedChoice("To", pair.to);
+        resultEl.setAttribute("aria-busy", "true");
+        try {
+            const loaded = await compare(pair.from, pair.to);
+            if (current !== generation) return;
+            result = loaded;
+            drawResult();
+        } catch (err) {
+            if (current !== generation) return;
+            resultEl.innerHTML = renderCompareNote(err?.message ?? "Could not compare the two.");
+            resultEl.removeAttribute("aria-busy");
+            if (element("download")) element("download").disabled = true;
+        }
+    }
+
+    function choose(from, to) {
+        // Choosing the other side's item swaps the two.
+        pair = chooseComparedPair(choices, { from, to: from === to ? pair.from.id : to });
+        writeAddress();
+        return load();
+    }
+
+    for (const id of ["from", "to", "swap"]) element(id).disabled = false;
+    element("from").addEventListener("change", (evt) => choose(evt.target.value, pair.to.id));
+    element("to").addEventListener("change", (evt) => choose(pair.from.id, evt.target.value));
+    element("swap").addEventListener("click", () => choose(pair.to.id, pair.from.id));
+    element("hide-same")?.addEventListener("change", (evt) => {
+        state.hideSame = evt.target.checked;
+        writeAddress();
+        if (result) drawResult();
+    });
+    element("download")?.addEventListener("click", () =>
+        downloadText(
+            `params_${pair.from.id}_${pair.to.id}.tsv`,
+            paramsComparisonTsv(result, shown()),
+            "text/tab-separated-values"
+        )
+    );
+    await load();
 }
 
 /* ─── Nested rendering ──────────────────────────────────────── */
@@ -8697,17 +8607,6 @@ function initModal() {
     const runsEl = document.getElementById("runs");
     if (runsEl) {
         runsEl.addEventListener("click", (evt) => {
-            const diffTrigger = evt.target.closest(".diff-cell-trigger");
-            if (diffTrigger) {
-                evt.preventDefault();
-                openHtmlModal(
-                    diffTrigger.dataset.modalTitle,
-                    diffTrigger.dataset.modalHtml,
-                    diffTrigger.dataset.modalExternal || null,
-                    diffTrigger.dataset.modalExternalLabel || "↗ Open"
-                );
-                return;
-            }
             const link = evt.target.closest(".viz-link");
             if (!link) return;
             evt.preventDefault();
@@ -8744,9 +8643,8 @@ function copyLogLink() {
     );
 }
 
-function setModalExternalLink(externalHref, externalLabel = "↗ Open") {
+function setModalExternalLink(externalHref) {
     const extLink = document.getElementById("log-modal-external");
-    extLink.textContent = externalLabel;
     if (externalHref) {
         extLink.href = externalHref;
         extLink.hidden = false;
@@ -8917,14 +8815,14 @@ function closeLogModal() {
     setLogInAddress(null);
 }
 
-function openHtmlModal(title, html, externalHref = null, externalLabel = "↗ Open") {
+function openHtmlModal(title, html) {
     const bodyEl = document.getElementById("log-modal-body");
 
     _modalGeneration++;
     revokeModalObjectUrls();
 
     setModalTitle(title);
-    setModalExternalLink(externalHref, externalLabel);
+    setModalExternalLink(null);
     setModalShown(true);
     bodyEl.innerHTML = html;
 }
@@ -9124,7 +9022,140 @@ function initInlineHtmlFrames(root = document) {
     }
 }
 
-/* ─── Params Editor ─────────────────────────────────────────── */
+/* ─── Params page: its tabs, and the Overview tab ───────────── */
+const PARAMS_TABS = {
+    overview: {
+        label: "Overview",
+        title: "Pipeline Params",
+        subtitle: `How DANDI Compute chooses the parameters it runs the <a href="${PIPELINE_REPO_URL}" target="_blank" rel="noopener">AIND Ephys Pipeline</a> with.`,
+    },
+    register: {
+        label: "Register",
+        title: "Register New Params File",
+        subtitle: `Create a custom parameter file for the <a href="${PIPELINE_REPO_URL}" target="_blank" rel="noopener">AIND Ephys Pipeline</a> and submit it for use in the compute pipeline.`,
+    },
+    compare: {
+        label: "Compare",
+        title: "Compare Params",
+        subtitle: "What differs between two registered parameter sets, cluster configs or versions of the pipeline.",
+    },
+};
+
+function parseParamsTab(search = window.location.search) {
+    const tab = new URLSearchParams(search).get("tab");
+    return Object.hasOwn(PARAMS_TABS, tab ?? "") ? tab : "overview";
+}
+
+function paramsTabUrl(tab, params = {}) {
+    return `?${new URLSearchParams({ view: "params", ...(tab === "overview" ? {} : { tab }), ...params })}`;
+}
+
+function renderParamsTabs(current) {
+    const links = Object.entries(PARAMS_TABS)
+        .map(
+            ([tab, { label }]) =>
+                `<a class="page-tab"${tab === current ? ' aria-current="page"' : ""} href="${e(paramsTabUrl(tab))}">${label}</a>`
+        )
+        .join("");
+    return `<nav class="page-tabs" aria-label="Params">${links}</nav><div id="params-tab"></div>`;
+}
+
+const SORTER_NAMES = { kilosort4: "Kilosort 4", lupin: "Lupin", dartsort: "DARTsort" };
+
+// The sets in use, or undefined while loading, or null when they could not be loaded.
+function renderParamsInUse(sets) {
+    if (sets === undefined) return `<p class="landing-note">Loading the sets in use…</p>`;
+    if (sets === null) return `<p class="landing-note">The sets in use could not be loaded.</p>`;
+    const rows = sets
+        .map(
+            (set) =>
+                `<tr><th scope="row"><a href="${e(set.sourceUrl)}" target="_blank" rel="noopener">${e(set.name)}</a></th><td>${e(set.sorter)}</td><td>${e(set.pipelineVersion)}</td><td>${renderRegistryText(set.description)}</td></tr>`
+        )
+        .join("");
+    return `<table class="landing-resources-table"><thead><tr><th scope="col">Set</th><th scope="col">Spike sorter</th><th scope="col">Written for release</th><th scope="col">Description</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function renderParamsOverview() {
+    return `<div class="landing-page">
+    <section class="landing-card">
+        <h2 class="landing-heading">How we choose params</h2>
+        <p>
+            DANDI Compute runs passively. It finds the <a href="./">qualifying assets</a> on the DANDI Archive and
+            processes them without anyone asking for it, so nobody is there to tune the parameters for each one.
+        </p>
+        <p>
+            Instead, every asset is processed with the same small number of established parameter sets, one for each
+            spike sorter. Their values are the pipeline's own defaults, with the few changes that files on DANDI need,
+            such as reading NWB. That way results can be compared from one Dandiset to the next.
+        </p>
+        <ul class="landing-conditions">
+            <li>
+                <strong>A registered file never changes.</strong> When a release of the pipeline changes the defaults,
+                we register a new file and point the set's name at it.
+            </li>
+            <li>
+                <strong>Every job records the file it ran with,</strong> so a result can be traced to its exact values.
+            </li>
+            <li>
+                <strong>Earlier files stay registered.</strong> You can
+                <a href="${e(paramsTabUrl("compare"))}">compare any two</a>.
+            </li>
+        </ul>
+    </section>
+    <section class="landing-card">
+        <h2 class="landing-heading">Sets in use</h2>
+        <div id="params-in-use">${renderParamsInUse(undefined)}</div>
+    </section>
+    <section class="landing-card">
+        <h2 class="landing-heading">When the defaults don't fit</h2>
+        <p>
+            You can <a href="${e(paramsTabUrl("register"))}">build and register a file of your own</a>. Registering a
+            file does not run it on every asset. It is there for jobs that someone starts with it by name, and is added
+            to the sets above only if it is to run on everything.
+        </p>
+    </section>
+</div>`;
+}
+
+async function loadParamsInUse() {
+    const choices = (await loadParamsChoices()).filter((choice) => choice.inUse);
+    if (choices.length === 0) return null;
+    return Promise.all(
+        choices.map(async (choice) => {
+            const params = await (await fetchRegistryFile(choice.path, "params", "params")).json();
+            // Without a sorter of its own, a file leaves the choice to the pipeline, which runs Kilosort 4.
+            const sorter = params.spikesorting?.sorter ?? "kilosort4";
+            const name = choice.names.find((each) => each !== choice.id) ?? choice.id;
+            return {
+                name,
+                sorter: SORTER_NAMES[sorter] ?? String(sorter),
+                pipelineVersion: String(params.pipeline_version ?? "—"),
+                description: PARAMS_REGISTRY.find((entry) => entry.alias === name)?.description,
+                sourceUrl: choice.sourceUrl,
+            };
+        })
+    );
+}
+
+async function initParamsOverview(container) {
+    container.innerHTML = renderParamsOverview();
+    const sets = await loadParamsInUse().catch(() => null);
+    container.querySelector("#params-in-use").innerHTML = renderParamsInUse(sets);
+}
+
+async function loadParamsPage() {
+    const tab = parseParamsTab();
+    const { title, subtitle } = PARAMS_TABS[tab];
+    setPageCopy(title, subtitle);
+    document.getElementById("runs").innerHTML = renderParamsTabs(tab);
+    showDiffResults();
+    const container = document.getElementById("params-tab");
+    if (tab === "compare") await initCompareTab(container);
+    else if (tab === "register") await initParamsEditor(container);
+    else await initParamsOverview(container);
+}
+
+/* ─── Params page: the Register tab ─────────────────────────────────────────── */
 
 /* Module-level params editor state */
 let _paramsSchema = null;
@@ -9424,7 +9455,8 @@ function buildParamsForm() {
 }
 
 function renderParamsEditorShell() {
-    const readmeUrl = "https://github.com/dandi-compute/dandi-compute-core#contributing-non-code-files";
+    const contributingUrl =
+        "https://github.com/dandi-compute/dandi-compute-core/blob/main/.github/CONTRIBUTING.md#adding-a-parameter-set";
     const codeRepoUrl = "https://github.com/dandi-compute/dandi-compute-core";
     const paramsDir = "src/dandi_compute_code/aind_ephys_pipeline/params/";
     const registryFile = "src/dandi_compute_code/aind_ephys_pipeline/registries/registered_params.json";
@@ -9457,12 +9489,12 @@ function renderParamsEditorShell() {
     <div class="params-instructions">
         <div class="params-instructions-title">How to submit your params file</div>
         <div class="params-instructions-step">
-            <span class="params-instructions-num">2</span>
-            <span>Customize your parameters using the form above, then click <strong>Download</strong> and rename the file to a short descriptive name (e.g.&nbsp;<code>my-params.json</code>).</span>
-        </div>
-        <div class="params-instructions-step">
             <span class="params-instructions-num">1</span>
             <span>Login to GitHub (or <a href="https://github.com/join" target="_blank" rel="noopener">create a free account</a>).</span>
+        </div>
+        <div class="params-instructions-step">
+            <span class="params-instructions-num">2</span>
+            <span>Customize your parameters using the form above, then click <strong>Download</strong> and rename the file to a short descriptive name (e.g.&nbsp;<code>my-params.json</code>).</span>
         </div>
         <div class="params-instructions-step">
             <span class="params-instructions-num">3</span>
@@ -9470,7 +9502,7 @@ function renderParamsEditorShell() {
         </div>
         <div class="params-instructions-step">
             <span class="params-instructions-num">4</span>
-            <span>In your fork, upload your JSON file to <code>${e(paramsDir)}</code> and register it in <code>${e(registryFile)}</code> following the <a href="${e(readmeUrl)}" target="_blank" rel="noopener">contributing instructions in the README</a>.</span>
+            <span>In your fork, upload your JSON file to <code>${e(paramsDir)}</code> and register it in <code>${e(registryFile)}</code> following the <a href="${e(contributingUrl)}" target="_blank" rel="noopener">contributing instructions</a>.</span>
         </div>
         <div class="params-instructions-step">
             <span class="params-instructions-num">5</span>
@@ -9552,7 +9584,8 @@ function initParamsEditorUI() {
     });
 }
 
-async function initParamsEditor() {
+async function initParamsEditor(container) {
+    container.innerHTML = '<div class="section-loading">Loading the parameters…</div>';
     const schemaResp = await cachedFetch(PARAMS_SCHEMA_URL);
     if (!schemaResp.ok) {
         throw new Error(`Failed to load parameter schema (HTTP ${schemaResp.status}).`);
@@ -9576,8 +9609,7 @@ async function initParamsEditor() {
     const pageContent = document.querySelector(".page-content");
     if (pageContent) pageContent.classList.add("params-page");
 
-    document.getElementById("runs").innerHTML = renderParamsEditorShell();
-    showDiffResults();
+    container.innerHTML = renderParamsEditorShell();
     initParamsEditorUI();
 }
 
@@ -11251,6 +11283,10 @@ function renderRunIssueBody(run, groups) {
 
 /* ─── Main ──────────────────────────────────────────────────── */
 async function init() {
+    // The Compare tab used to be a page of its own.
+    if (new URLSearchParams(window.location.search).get("view") === "compare") {
+        window.history.replaceState(null, "", paramsTabUrl("compare"));
+    }
     _viewMode = parseViewMode();
     initTheme();
     initVersion();
@@ -11272,17 +11308,13 @@ async function init() {
         return;
     }
 
-    if (_viewMode === "compare") {
-        setPageCopy(
-            "AIND Pipeline Diffs Index",
-            'Assembled comparison links for the <a href="https://github.com/AllenNeuralDynamics/aind-ephys-pipeline" target="_blank" rel="noopener">pipeline repository</a> and registered parameter or configuration definitions.'
-        );
-    }
     if (_viewMode === "params") {
-        setPageCopy(
-            "Register New Params File",
-            'Create a custom parameter file for the <a href="https://github.com/AllenNeuralDynamics/aind-ephys-pipeline" target="_blank" rel="noopener">AIND Ephys Pipeline</a> and submit it for use in the compute pipeline.'
-        );
+        try {
+            await loadParamsPage();
+        } catch (err) {
+            showError(err.message || "Failed to load the parameters.");
+        }
+        return;
     }
     if (_viewMode === "curation") {
         setPageCopy(
@@ -11319,51 +11351,6 @@ async function init() {
 
     showLoading();
     pruneStaleBlobCaches();
-    if (_viewMode === "compare") {
-        try {
-            // The compare page consumes the registries up front (params/config
-            // entries), unlike the queue views which overlap the fetch.
-            await ensureRegistriesLoaded();
-            const entries = await fetchQueueState();
-            const runs = parseQueueEntries(entries);
-            const pipelineEntries = await buildPipelineCompareEntries(runs);
-            const pipelinePairs = await buildPipelineDiffPairs(runs);
-            const paramsEntries = buildParamsCompareEntries();
-            const paramsPairs = await buildParamsDiffPairs();
-            const configEntries = uniqueRegistryEntries(CONFIG_REGISTRY).map((entry) => ({
-                key: entry.alias,
-                alias: entry.alias,
-                sourceUrl: codeRepoBlobUrl(`src/dandi_compute_code/aind_ephys_pipeline/configs/${entry.path}`),
-            }));
-            const configPairs = await buildConfigDiffPairs();
-            const diffData = {
-                pipelineEntries,
-                pipelinePairs,
-                pipelinePairMap: new Map(
-                    pipelinePairs.map((pair) => [`${pair.baseVersion}\x00${pair.headVersion}`, pair.compareUrl])
-                ),
-                paramsEntries,
-                paramsPairs,
-                paramsPairMap: new Map(paramsPairs.map((pair) => [`${pair.baseAlias}\x00${pair.headAlias}`, pair])),
-                configEntries,
-                configPairs,
-                configPairMap: new Map(configPairs.map((pair) => [`${pair.baseAlias}\x00${pair.headAlias}`, pair])),
-            };
-            document.getElementById("runs").innerHTML = renderDiffPage(diffData);
-            showDiffResults();
-        } catch (err) {
-            showError(err.message || "An unexpected error occurred.");
-        }
-        return;
-    }
-    if (_viewMode === "params") {
-        try {
-            await initParamsEditor();
-        } catch (err) {
-            showError(err.message || "Failed to load the parameter schema.");
-        }
-        return;
-    }
     if (_viewMode === "curation") {
         try {
             await initCurationPage();
@@ -11386,6 +11373,13 @@ document.addEventListener("DOMContentLoaded", init);
 
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
+        loadParamsPage,
+        parseParamsTab,
+        compareParams,
+        compareLines,
+        chooseComparedPair,
+        registryChoices,
+        loadPipelineChoices,
         parseDfSize,
         formatDfSize,
         parseSqueueTable,
@@ -11518,14 +11512,10 @@ if (typeof module !== "undefined" && module.exports) {
         queueStateCacheKey,
         syncTopNav,
         renderDandisets,
-        buildPipelineDiffPairs,
-        collectJsonDiffs,
-        collectTextDiffs,
         loadAindPipelineRegistries,
         normalizeConfigHash,
         normalizeRegistryEntries,
         renderParamsGroup,
-        renderDiffPage,
         renderLandingPage,
         renderFilterBanner,
         renderSummary,
@@ -11533,13 +11523,11 @@ if (typeof module !== "undefined" && module.exports) {
         runSectionRenderers,
         renderQualityControlSection,
         renderQueuePriorities,
-        buildParamsCompareEntries,
         renderRegistryLink,
         renderVisualizationSection,
         runFailureStep,
         sortRuns,
         uniquePipelineEntries,
-        uniqueRegistryEntries,
         showError,
         showDiffResults,
         showLoading,
