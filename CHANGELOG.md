@@ -4,6 +4,9 @@
 
 ### 🚀 Enhancement
 
+- Made the Welcome page introduce DANDI Compute as a whole and how it runs, with a section for each pipeline in place of only the AIND Ephys conditions. ([#257](https://github.com/dandi-compute/dandi-compute-page/pull/257))
+- Renamed the top bar to "DANDI", which now links to the archive, and "Compute", and the Dashboard's heading to "Pipeline Results". ([#257](https://github.com/dandi-compute/dandi-compute-page/pull/257))
+- Served the Source Sans 3 font with the page instead of from Google Fonts, using the same files as the usage page. ([#257](https://github.com/dandi-compute/dandi-compute-page/pull/257))
 - Replaced the Comparisons and Register Params pages with one Params page, whose tabs explain how parameter sets are chosen, register a file, and compare. The Compare tab shows what differs between any two parameter sets, cluster configs or pipeline versions, in place of a grid of every pair. ([#256](https://github.com/dandi-compute/dandi-compute-page/pull/256))
 - Added a Job Coverage section to the Status page. It shows how many of the qualifying assets each pipeline has processed, in total and per Dandiset. ([#254](https://github.com/dandi-compute/dandi-compute-page/pull/254))
 - Made every open log shareable. Its address names the job and the file, and a "Share link" button, which replaces "Open" on logs, copies it. ([#253](https://github.com/dandi-compute/dandi-compute-page/pull/253))

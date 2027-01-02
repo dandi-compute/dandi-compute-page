@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.22.0";
+const APP_VERSION = "1.23.0";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -38,14 +38,16 @@ const PIPELINE_CONFIGS_SOURCE_URL =
 
 const GITHUB_API_BASE = `https://api.github.com/repos/${OWNER}/${REPO}`;
 
-/* Content source for the landing page qualification conditions, linked as the
-   authoritative reference. */
-const QUALIFYING_CONTENT_IDS_README_URL =
+/* Content sources for the landing page's qualification conditions, linked as
+   the authoritative references. */
+const QUALIFYING_LFP_README_URL = "https://github.com/dandi-cache/qualifying-lfp-content-ids#readme";
+const QUALIFYING_AIND_README_URL =
     "https://github.com/dandi-cache/qualifying-aind-content-ids#aind-ephys-qualification-conditions";
 
 const PIPELINE_REPO_URL = "https://github.com/AllenNeuralDynamics/aind-ephys-pipeline";
 const PIPELINE_API_BASE = "https://api.github.com/repos/AllenNeuralDynamics/aind-ephys-pipeline";
 const CODE_REPO_URL = "https://github.com/dandi-compute/dandi-compute-core";
+const HELP_DESK_URL = "https://github.com/dandi/helpdesk/discussions";
 const AIND_EPHYS_PIPELINE_CODE_URL =
     "https://github.com/dandi-compute/dandi-compute-core/blob/main/src/dandi_compute_code/aind_ephys_pipeline";
 const PARAMS_SCHEMA_URL =
@@ -9069,7 +9071,7 @@ function renderParamsInUse(pipelines) {
     if (pipelines === null) return `<p class="landing-note">The sets in use could not be loaded.</p>`;
     return pipelines
         .map(({ pipeline, sets }) => {
-            const heading = `<h3 class="params-pipeline">${e(pipelineDisplayName(pipeline))}</h3>`;
+            const heading = `<h3 class="landing-subheading">${e(pipelineDisplayName(pipeline))}</h3>`;
             if (sets === null) return `${heading}<p class="landing-note">Its sets could not be loaded.</p>`;
             if (sets.length === 0) return `${heading}<p class="landing-note">No sets in use yet.</p>`;
             const hasSorters = sets.some((set) => set.sorter !== null);
@@ -9711,42 +9713,64 @@ function e(str) {
 }
 
 /* ─── Landing page ──────────────────────────────────────────── */
-// Build the landing page HTML. Qualification conditions are summarized inline
-// and link back to the authoritative source repo; the brief project
-// description lives in the page subtitle set by init().
+// Build the landing page HTML. Each pipeline gets a subsection with its
+// qualification conditions, which link back to the authoritative source repo.
+// The brief project description lives in the page subtitle set by init().
 function renderLandingPage() {
     return `<div class="landing-page">
-    <section class="landing-card landing-qualify">
-        <h2 class="landing-heading">AIND Ephys pipeline qualification conditions</h2>
+    <section class="landing-card">
+        <h2 class="landing-heading">How it runs</h2>
         <p>
-            The AIND Ephys pipeline runs on electrophysiology assets drawn from the DANDI Archive. To qualify, an
-            asset must meet the following conditions:
+            Most compute services work on demand. Someone picks the data, chooses the settings and starts the job.
+            DANDI Compute runs passively instead. It finds qualifying assets on the DANDI Archive and processes them
+            without anyone explicitly triggering the tasks. The results go back to the archive in
+            <a href="https://dandiarchive.org/dandiset/${DERIVATIVES_DANDISET_ID}" target="_blank" rel="noopener"
+                >Dandiset ${DERIVATIVES_DANDISET_ID}</a
+            >.
         </p>
-        <ol class="landing-conditions">
-            <li>The asset must be listed within a public Dandiset.</li>
-            <li>The asset must be an NWB file, either in HDF5 or Zarr format.</li>
-            <li>The NWB file must be openable and valid.</li>
-            <li>
-                The NWB file must contain at least one <code>ElectricalSeries</code> data stream in the
-                <code>acquisition</code> group with a <code>rate</code> greater than 10&nbsp;kHz; lower-rate series
-                (e.g. LFP) are ignored.
-            </li>
-        </ol>
-        <p>Each qualifying series must additionally:</p>
-        <ul class="landing-conditions landing-conditions-sub">
+        <p>
+            This also means that parameters are rarely tuned for a specific asset. Every asset is processed with the
+            same small number of established parameter sets. See <a href="?view=params">how we choose params</a>.
+        </p>
+    </section>
+
+    <section class="landing-card landing-qualify">
+        <h2 class="landing-heading">Pipelines</h2>
+        <p>
+            Each pipeline is a processing routine of its own. So far, all of them take assets that are listed within a
+            public Dandiset and are valid NWB files. Each one then sets further conditions.
+        </p>
+        <h3 class="landing-subheading">LFP extraction</h3>
+        <p>
+            Extracts the local field potential from raw electrical recordings. To qualify, an asset must contain at
+            least one <code>ElectricalSeries</code> data stream in the <code>acquisition</code> group with a
+            <code>rate</code> greater than 10&nbsp;kHz.
+        </p>
+        <p class="landing-note">
+            <a href="?view=dashboard&amp;pipeline=lfp">See its job results</a> and read its
+            <a href="${e(QUALIFYING_LFP_README_URL)}" target="_blank" rel="noopener">full qualification conditions</a>.
+        </p>
+        <h3 class="landing-subheading">AIND Ephys</h3>
+        <p>
+            Runs the
+            <a href="${e(PIPELINE_REPO_URL)}" target="_blank" rel="noopener"
+                >Allen Institute for Neural Dynamics (AIND) Ephys pipeline</a
+            >, which spike sorts recordings from dense extracellular electrophysiology probes. To qualify, an asset
+            must meet the condition for LFP extraction, and each of its series above 10&nbsp;kHz must additionally:
+        </p>
+        <ul class="landing-conditions">
             <li>have a total duration of more than 2 minutes.</li>
+            <li>have channel locations without <code>NaN</code> values.</li>
             <li>
-                survive the pipeline's split-then-aggregate step: when a series spans more than one channel group, the
-                pipeline splits series by channel group and recombines them with
+                survive the pipeline's split-then-aggregate step. When a series spans more than one channel group, the
+                pipeline splits it by channel group and recombines the groups with
                 <code>spikeinterface.aggregate_channels</code>, which requires the relative channel locations to remain
                 unique once combined.
             </li>
         </ul>
         <p class="landing-note">
-            See the
-            <a href="${e(QUALIFYING_CONTENT_IDS_README_URL)}" target="_blank" rel="noopener"
-                >full qualification conditions</a
-            >
+            <a href="?view=dashboard&amp;pipeline=aind-ephys">See its job results</a> and read its
+            <a href="${e(QUALIFYING_AIND_README_URL)}" target="_blank" rel="noopener">full qualification conditions</a>
             for the exact checks and common failure modes.
         </p>
     </section>
@@ -9774,12 +9798,6 @@ function renderLandingPage() {
                 </tr>
                 <tr>
                     <th scope="row">
-                        <a href="${e(PIPELINE_REPO_URL)}" target="_blank" rel="noopener">AIND Ephys pipeline</a>
-                    </th>
-                    <td>The electrophysiology processing pipeline itself.</td>
-                </tr>
-                <tr>
-                    <th scope="row">
                         <a href="${e(CODE_REPO_URL)}" target="_blank" rel="noopener">DANDI Compute code</a>
                     </th>
                     <td>The compute codebase driving these runs.</td>
@@ -9792,6 +9810,13 @@ function renderLandingPage() {
                 </tr>
             </tbody>
         </table>
+    </section>
+
+    <section class="landing-card">
+        <p>
+            If you have any questions or requests, please start a discussion on our
+            <a href="${e(HELP_DESK_URL)}" target="_blank" rel="noopener">help desk</a>.
+        </p>
     </section>
 </div>`;
 }
@@ -11338,8 +11363,8 @@ async function init() {
     // data or registries to load, so render it and return before the queue path.
     if (_viewMode === null) {
         setPageCopy(
-            "Welcome to DANDI Compute: AIND Ephys",
-            'An experiment in reproducible electrophysiology processing on the <a href="https://dandiarchive.org" target="_blank" rel="noopener">DANDI Archive</a>.'
+            "Welcome to DANDI Compute",
+            'An experiment in reproducible processing of neurophysiology data on the <a href="https://dandiarchive.org" target="_blank" rel="noopener">DANDI Archive</a>.'
         );
         loadLandingPage();
         return;
