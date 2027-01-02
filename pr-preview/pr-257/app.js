@@ -9754,8 +9754,8 @@ function renderLandingPage() {
             Runs the
             <a href="${e(PIPELINE_REPO_URL)}" target="_blank" rel="noopener"
                 >Allen Institute for Neural Dynamics (AIND) Ephys pipeline</a
-            >, which spike sorts the same kind of recordings. To qualify, an asset must meet the condition for LFP
-            extraction, and each of its series above 10&nbsp;kHz must additionally:
+            >, which spike sorts recordings from dense extracellular electrophysiology probes. To qualify, an asset
+            must meet the condition for LFP extraction, and each of its series above 10&nbsp;kHz must additionally:
         </p>
         <ul class="landing-conditions">
             <li>have a total duration of more than 2 minutes.</li>
