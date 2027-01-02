@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.20.0";
+const APP_VERSION = "1.20.1";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -8427,8 +8427,8 @@ let _modalGeneration = 0;
 let _openLogRef = null;
 // The page's own title, while an open log has replaced it.
 let _pageTitle = null;
-// What had the focus before a log took it.
-let _focusBeforeLog = null;
+// What had the focus before the modal opened.
+let _focusBeforeModal = null;
 
 /* ─── Inline "Open" object URLs ─────────────────────────────────
    S3 blob objects are content-addressed and extension-less, so linking the
@@ -8502,9 +8502,12 @@ function selectModalContent(evt) {
 function initModal() {
     document.getElementById("log-modal-close").addEventListener("click", closeLogModal);
     document.getElementById("log-modal-share").addEventListener("click", copyLogLink);
-    // Back can leave the address of the open log without leaving the page.
+    // Back and Forward can change which log the address names without leaving the page.
     window.addEventListener("popstate", () => {
-        if (_openLogRef && !new URLSearchParams(window.location.search).has("log")) closeLogModal();
+        const logRef = new URLSearchParams(window.location.search).get("log");
+        if (logRef === _openLogRef) return;
+        if (!logRef) closeLogModal();
+        else if (_activeFilterKey !== null) openLinkedLog(_runsInScope);
     });
     document.getElementById("log-modal").addEventListener("click", (evt) => {
         if (evt.target === document.getElementById("log-modal")) closeLogModal();
@@ -8608,7 +8611,7 @@ function setModalTitle(title) {
 function openLinkedLog(runs) {
     const logRef = new URLSearchParams(window.location.search).get("log");
     if (!logRef) return;
-    const [jobId, fileName = ""] = logRef.split("/", 2);
+    const [, jobId, fileName] = /^([^/]*)\/?(.*)$/s.exec(logRef);
     const run = runs.find((r) => r.jobId && r.jobId === jobId);
     const fileUrl = run ? resolveBlobUrl(run, `${run.path}/logs/${fileName}`) : null;
     if (fileUrl) {
@@ -8619,18 +8622,33 @@ function openLinkedLog(runs) {
     // Failed jobs get moved to the archive, so a link can outlive its job's
     // place on this page.
     const archiveHref = `?${new URLSearchParams({ view: "archive", log: logRef })}`;
-    const problem = run
-        ? `${e(jobId)} has no log file named ${e(fileName)}.`
-        : _viewMode === "archive"
-          ? `${e(jobId)} is not on this page.`
-          : `${e(jobId)} is not on this page. It may have been archived, so <a href="${e(archiveHref)}">look for its log on the Archived Runs page</a>.`;
+    let problem = `${e(jobId)} is not on this page.`;
+    if (!jobId || !fileName) {
+        problem = "This link does not name a log file.";
+    } else if (run) {
+        problem = `${e(jobId)} has no log file named ${e(fileName)}.`;
+    } else if (_viewMode !== "archive" && _viewMode !== "issues") {
+        problem += ` It may have been archived, so <a href="${e(archiveHref)}">look for its log on the Archived Runs page</a>.`;
+    }
+    if (_openLogRef) closeLogModal();
     openHtmlModal("Log not found", `<p class="log-modal-error">${problem}</p>`);
+}
+
+// The page behind the modal is inert, so that the keyboard cannot open or filter
+// anything there while the address names the open log.
+function setModalShown(shown) {
+    const overlay = document.getElementById("log-modal");
+    if (shown && overlay.hidden) _focusBeforeModal = document.activeElement;
+    overlay.hidden = !shown;
+    document.body.style.overflow = shown ? "hidden" : "";
+    for (const element of document.body.children) {
+        if (element !== overlay) element.toggleAttribute("inert", shown);
+    }
 }
 
 // `logRef` names the file in the page's address while it is open, which is what
 // "Share link" copies. A job without an ID has none, and gets "Open" instead.
 function openLogModal({ fileUrl, title, isHtml, asTable, logRef = null }) {
-    const overlay = document.getElementById("log-modal");
     const bodyEl = document.getElementById("log-modal-body");
 
     const generation = ++_modalGeneration;
@@ -8645,12 +8663,10 @@ function openLogModal({ fileUrl, title, isHtml, asTable, logRef = null }) {
     document.getElementById("log-modal-share").hidden = !logRef;
     _pageTitle ??= document.title;
     document.title = title;
-    overlay.hidden = false;
-    document.body.style.overflow = "hidden";
+    setModalShown(true);
 
     bodyEl.innerHTML = `<div class="log-modal-loading"><div class="spinner"></div> Loading…</div>`;
     // So that the keyboard scrolls the log rather than the page behind it.
-    if (!overlay.contains(document.activeElement)) _focusBeforeLog = document.activeElement;
     bodyEl.tabIndex = -1;
     bodyEl.focus();
     fetchLogText(fileUrl).then((content) => {
@@ -8714,13 +8730,15 @@ function tsvToTableHtml(text) {
 
 function closeLogModal() {
     _modalGeneration++;
-    const overlay = document.getElementById("log-modal");
-    overlay.hidden = true;
+    setModalShown(false);
     document.getElementById("log-modal-share").hidden = true;
-    document.body.style.overflow = "";
     document.getElementById("log-modal-body").innerHTML = "";
-    _focusBeforeLog?.focus();
-    _focusBeforeLog = null;
+    // Redrawing the page behind a log replaces the button that opened it.
+    const opener = _focusBeforeModal?.isConnected
+        ? _focusBeforeModal
+        : [...document.querySelectorAll("#runs .log-link")].find((button) => button.dataset.logRef === _openLogRef);
+    opener?.focus();
+    _focusBeforeModal = null;
     if (_pageTitle !== null) document.title = _pageTitle;
     _pageTitle = null;
     _openLogRef = null;
@@ -8728,7 +8746,6 @@ function closeLogModal() {
 }
 
 function openHtmlModal(title, html, externalHref = null, externalLabel = "↗ Open") {
-    const overlay = document.getElementById("log-modal");
     const bodyEl = document.getElementById("log-modal-body");
 
     _modalGeneration++;
@@ -8736,21 +8753,18 @@ function openHtmlModal(title, html, externalHref = null, externalLabel = "↗ Op
 
     setModalTitle(title);
     setModalExternalLink(externalHref, externalLabel);
-    overlay.hidden = false;
-    document.body.style.overflow = "hidden";
+    setModalShown(true);
     bodyEl.innerHTML = html;
 }
 
 function openVizModal(url, label) {
-    const overlay = document.getElementById("log-modal");
     const bodyEl = document.getElementById("log-modal-body");
 
     _modalGeneration++;
     revokeModalObjectUrls();
 
     setModalTitle(label);
-    overlay.hidden = false;
-    document.body.style.overflow = "hidden";
+    setModalShown(true);
 
     // The image itself loads from the direct S3 URL: <img> renders a resource
     // inline regardless of its content-disposition.
@@ -11192,7 +11206,8 @@ async function init() {
         return;
     }
     await loadQueueData();
-    openLinkedLog(_runsInScope);
+    // Without the jobs there is only the error to show, and the address keeps the log for a reload.
+    if (_activeFilterKey !== null) openLinkedLog(_runsInScope);
 }
 
 document.addEventListener("DOMContentLoaded", init);

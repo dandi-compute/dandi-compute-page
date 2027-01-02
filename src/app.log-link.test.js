@@ -61,6 +61,29 @@ describe("opening the page at a log's link", () => {
 
     afterEach(() => vi.unstubAllGlobals());
 
+    it.each(["dashboard", "archive"])("shows only the error when the jobs of the %s do not load", async (view) => {
+        fetch.mockImplementation(async () => new Response(null, { status: 503 }));
+        const address = `?view=${view}&log=${JOB_ID}/nextflow.log`;
+        window.history.replaceState(null, "", `/${address}`);
+        document.dispatchEvent(new Event("DOMContentLoaded"));
+        await vi.waitFor(() => expect(document.getElementById("error").textContent).toContain("HTTP 503"));
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(document.getElementById("log-modal").hidden).toBe(true);
+        expect(window.location.search).toBe(address);
+    });
+
+    it("opens a failed job's log on Common Issues", async () => {
+        const jobs = RESPONSES.get(blobUrl("aaajobs"));
+        RESPONSES.set(blobUrl("aaajobs"), jobs.replace("successful", "failed"));
+        window.history.replaceState(null, "", `/?view=issues&source=archive&log=${JOB_ID}/trace.txt`);
+        document.dispatchEvent(new Event("DOMContentLoaded"));
+        const body = document.getElementById("log-modal-body");
+        await vi.waitFor(() => expect(body.querySelector("table")).not.toBeNull());
+        await vi.waitFor(() => expect(document.querySelector("#runs .log-link")).not.toBeNull());
+        expect(document.querySelector("#runs .log-link").dataset.logRef).toBe(`${JOB_ID}/nextflow.log`);
+        RESPONSES.set(blobUrl("aaajobs"), jobs);
+    });
+
     it("shows each kind of archived log, and names it in the address", async () => {
         window.history.replaceState(null, "", `/?view=archive&log=${JOB_ID}/nextflow.log`);
         document.dispatchEvent(new Event("DOMContentLoaded"));
