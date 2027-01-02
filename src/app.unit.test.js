@@ -47,6 +47,9 @@ const {
     fetchJobCoverage,
     initJobCoverage,
     renderJobCoverage,
+    fetchWorkUsage,
+    initWorkUsage,
+    renderWorkUsage,
     fetchChecksumCoverage,
     initChecksumCoverage,
     renderChecksumCoverage,
@@ -5652,7 +5655,7 @@ describe("common issue summary card", () => {
 });
 
 describe("Status page", () => {
-    it("lays the Status page out as queue, queue history, job coverage, disk, checksum and eviction sections with their containers", () => {
+    it("lays the Status page out as queue, queue history, job coverage, disk, work directory, checksum and eviction sections with their containers", () => {
         const root = document.createElement("div");
         root.innerHTML = renderStatusPage();
         expect([...root.querySelectorAll(".status-heading")].map((h) => h.textContent)).toEqual([
@@ -5660,6 +5663,7 @@ describe("Status page", () => {
             "Queue History",
             "Job Coverage",
             "Disk Usage",
+            "Work Directory",
             "Checksum Coverage",
             "Blob Evictions",
         ]);
@@ -5686,6 +5690,8 @@ describe("Status page", () => {
         ]);
         const disk = root.querySelector("#status-disk-heading").closest(".status-section");
         expect(disk.querySelector("#status-disk")).not.toBeNull();
+        const work = root.querySelector("#status-work-heading").closest(".status-section");
+        expect(work.querySelector("#status-work")).not.toBeNull();
         // Just the headings and the monitors: no notes under the headings.
         expect(root.querySelectorAll("p")).toHaveLength(0);
     });
@@ -6106,6 +6112,144 @@ describe("blob evictions", () => {
         await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
         expect(view.querySelectorAll(".eviction-table")).toHaveLength(3);
         expect(view.querySelector(".squeue-refresh-failed")).not.toBeNull();
+    });
+});
+
+describe("work directory sizes", () => {
+    const NOW = Date.parse("2027-01-03T08:00:00Z");
+    const BASE = "https://raw.githubusercontent.com/dandi-compute/dandi-compute-global-logs/refs/heads";
+    const DIRECTORY = "disk/03/20270103T030002-usage";
+    const TABLE = [
+        "folder\tbytes\tmeasured_at",
+        "job-26122855f2d7\t1649267441664\t2027-01-03T07:40:03Z",
+        "apptainer_cache\t92274688000\t2027-01-03T07:40:03Z",
+        "job-261224015787\t549755813888\t2027-01-03T07:40:03Z",
+    ].join("\n");
+    const FOLDERS = [
+        { folder: "job-26122855f2d7", bytes: 1649267441664 },
+        { folder: "apptainer_cache", bytes: 92274688000 },
+        { folder: "job-261224015787", bytes: 549755813888 },
+    ];
+    const loaded = (extra = {}) => ({
+        data: { folders: FOLDERS, measuredAt: "2027-01-03T07:40:03Z", sourceUrl: "https://example.org/", ...extra },
+        error: null,
+    });
+    const root = (state) => {
+        const element = document.createElement("div");
+        element.innerHTML = renderWorkUsage(state, NOW);
+        return element;
+    };
+    const text = (element) => element.textContent.replace(/\s+/g, " ").trim();
+    // Answers for the newest snapshot, whose table is `table` or, for a number, that HTTP status.
+    const snapshotWith = (table) =>
+        vi.fn(async (url) => {
+            if (url.endsWith("/LATEST")) return new Response("03/20270103T030002-usage\n", { status: 200 });
+            return typeof table === "number"
+                ? new Response("", { status: table })
+                : new Response(table, { status: 200 });
+        });
+
+    afterEach(() => {
+        stopMonitors();
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+    });
+
+    it("shows the total, the part that belongs to jobs, and each folder", () => {
+        const element = root(loaded());
+        expect(text(element.querySelector(".work-usage-summary"))).toBe(
+            "2.1T in 3 folders 2.0T of it in 2 job folders measured 19 min ago"
+        );
+        const rows = [...element.querySelectorAll("tbody tr")].map((tr) => [
+            tr.cells[0].textContent,
+            tr.cells[1].textContent,
+            tr.querySelector(".coverage-bar-fill").style.width,
+        ]);
+        expect(rows).toEqual([
+            ["job-26122855f2d7", "1.5T", "100%"],
+            ["apptainer_cache", "86G", expect.stringMatching(/^5\.59/)],
+            ["job-261224015787", "512G", expect.stringMatching(/^33\.33/)],
+        ]);
+    });
+
+    it("links a job's folder, and no other, to the job", () => {
+        const links = [...root(loaded()).querySelectorAll("tbody a")].map((link) => link.getAttribute("href"));
+        expect(links).toEqual(["?view=dashboard&job=job-26122855f2d7", "?view=dashboard&job=job-261224015787"]);
+    });
+
+    it("escapes folder names", () => {
+        const element = root(loaded({ folders: [{ folder: "<img src=x>", bytes: 0 }] }));
+        expect(element.querySelector("img")).toBeNull();
+        expect(element.querySelector("td").textContent).toBe("<img src=x>");
+    });
+
+    it.each([
+        ["2027-01-01T20:00:00Z", false],
+        ["2027-01-01T19:59:00Z", true],
+        [null, true],
+    ])("marks sizes measured at %s as stale: %s", (measuredAt, stale) => {
+        expect(root(loaded({ measuredAt })).querySelector(".work-usage-stale") !== null).toBe(stale);
+    });
+
+    it.each([
+        [undefined, "loading"],
+        [{ data: null, error: null }, "has no folder sizes yet"],
+        [
+            { data: null, error: "Could not load work-usage.tsv: unreadable" },
+            "Could not load work-usage.tsv: unreadable",
+        ],
+        [loaded({ folders: [] }), "The work directory has no folders."],
+    ])("says so when there is nothing to show (%#)", (state, message) => {
+        const element = root(state);
+        expect(text(element)).toContain(message);
+        expect(element.querySelector("table")).toBeNull();
+    });
+
+    it("reads the table beside the newest disk snapshot", async () => {
+        global.fetch = snapshotWith(TABLE);
+        const { data, error } = await fetchWorkUsage(new Date(NOW));
+        expect(global.fetch.mock.calls.map(([url]) => url)).toEqual([
+            `${BASE}/disk/2027-01-03/disk/LATEST`,
+            `${BASE}/disk/2027-01-03/${DIRECTORY}/work-usage.tsv`,
+        ]);
+        expect(error).toBeNull();
+        expect(data).toEqual({
+            folders: FOLDERS,
+            measuredAt: "2027-01-03T07:40:03Z",
+            sourceUrl: `https://github.com/dandi-compute/dandi-compute-global-logs/blob/disk/2027-01-03/${DIRECTORY}/work-usage.tsv`,
+        });
+    });
+
+    it.each([
+        ["a snapshot without the table", 404, null],
+        ["a server error", 500, "HTTP 500"],
+        ["another table", "name\tsize\na\t1", "unreadable"],
+        ["a row without a size", "folder\tbytes\tmeasured_at\na\t\t2027-01-03T07:40:03Z", "unreadable"],
+    ])("loads nothing from %s", async (_, table, problem) => {
+        global.fetch = snapshotWith(table);
+        const { data, error } = await fetchWorkUsage(new Date(NOW));
+        expect(data).toBeNull();
+        expect(error).toEqual(problem && expect.stringContaining(problem));
+    });
+
+    it.each([500, 404])("keeps the sizes and the place in the list when a refresh gets HTTP %d", async (status) => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        document.body.innerHTML = `<div id="status-work"></div>`;
+        global.fetch = snapshotWith(TABLE);
+        await initWorkUsage({ container: document.getElementById("status-work") });
+        const view = document.getElementById("work-usage");
+        view.querySelector(".work-usage-scroll").scrollTop = 30;
+
+        global.fetch = snapshotWith(status);
+        await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
+        expect(view.querySelectorAll("tbody tr")).toHaveLength(3);
+        expect(view.querySelector(".work-usage-scroll").scrollTop).toBe(30);
+        expect(view.querySelector(".squeue-refresh-failed").title).toContain("work-usage.tsv");
+
+        // Coming back to the tab refreshes too.
+        global.fetch = snapshotWith(TABLE);
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.waitFor(() => expect(view.querySelector(".squeue-refresh-failed")).toBeNull());
     });
 });
 
