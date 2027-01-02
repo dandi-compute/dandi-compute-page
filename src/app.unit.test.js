@@ -6923,7 +6923,9 @@ describe("job coverage", () => {
 
     it("shows how many of a pipeline's qualifying assets are done", () => {
         const element = root([{ pipeline: "aind+ephys", data: coverage("aind+ephys"), error: null }]);
-        expect(text(element.querySelector("summary"))).toBe("aind-ephys 9.8% 159 of 1,607 assets done counted 3 h ago");
+        expect(text(element.querySelector("summary"))).toBe(
+            "aind-ephys 9.8% 159 of 1,607 qualifying assets done counted 3 h ago"
+        );
         expect(element.querySelector("summary .coverage-bar").getAttribute("aria-label")).toBe("9.8% done");
     });
 
@@ -6965,6 +6967,7 @@ describe("job coverage", () => {
         [500, {}, "HTTP 500"],
         [200, {}, "unreadable"],
         [200, coverage("lfp", { dandisets: [{ dandiset_id: "000397" }] }), "unreadable"],
+        [200, coverage("lfp", { total: undefined }), "unreadable"],
     ])("loads nothing on HTTP %d with %o", async (status, body, problem) => {
         global.fetch = vi.fn(async () => reply(body, status));
         const loaded = await fetchJobCoverage();
@@ -6977,7 +6980,7 @@ describe("job coverage", () => {
         );
     });
 
-    it("reads the job-coverage branch, and keeps the figures and the open list when a refresh fails", async () => {
+    it("reads the job-coverage branch, and keeps the figures and the place in an open list when a refresh fails", async () => {
         vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
         document.body.innerHTML = `<div id="status-coverage"></div>`;
         global.fetch = vi.fn(async (url) => reply(coverage(url.includes("lfp") ? "lfp" : "aind+ephys")));
@@ -6988,6 +6991,7 @@ describe("job coverage", () => {
 
         const view = document.getElementById("job-coverage");
         view.querySelector("details[data-pipeline='lfp']").open = true;
+        view.querySelector("details[data-pipeline='lfp'] .job-coverage-scroll").scrollTop = 30;
         global.fetch = vi.fn(async (url) => (url.includes("lfp") ? reply({}, 500) : reply(coverage("aind+ephys"))));
         sessionStorage.clear();
         await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
@@ -6995,12 +6999,20 @@ describe("job coverage", () => {
             details.dataset.pipeline,
             details.open,
             details.querySelectorAll("tbody tr").length,
-            details.querySelector(".squeue-refresh-failed") !== null,
+            details.querySelector(".job-coverage-scroll").scrollTop,
+            details.querySelector(".squeue-refresh-failed")?.title,
         ]);
         expect(state).toEqual([
-            ["aind+ephys", false, 2, false],
-            ["lfp", true, 2, true],
+            ["aind+ephys", false, 2, 0, undefined],
+            ["lfp", true, 2, 30, "Could not load lfp.json (HTTP 500)."],
         ]);
+
+        // Coming back to the tab refreshes too. A file gone missing keeps its figures as well.
+        global.fetch = vi.fn(async () => reply({}, 404));
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.waitFor(() => expect(view.querySelectorAll(".squeue-refresh-failed")).toHaveLength(2));
+        expect(view.querySelector(".squeue-refresh-failed").title).toBe("aind+ephys.json is missing.");
+        expect(view.querySelectorAll("details")).toHaveLength(2);
     });
 });
 

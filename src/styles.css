@@ -4537,6 +4537,9 @@ a.prov-hash-link:hover {
 summary.job-coverage-row {
     cursor: pointer;
 }
+summary.job-coverage-row::-webkit-details-marker {
+    display: none;
+}
 summary.job-coverage-row::before {
     content: "▸";
     color: var(--squeue-dim);
@@ -4550,7 +4553,7 @@ details[open] > summary.job-coverage-row::before {
     font-variant-numeric: tabular-nums;
 }
 .job-coverage-count {
-    min-width: 17em;
+    min-width: 23em;
 }
 .job-coverage-stale {
     color: #d29922;
@@ -4559,4 +4562,16 @@ details[open] > summary.job-coverage-row::before {
     max-height: 24em;
     margin: 0 0 10px;
     overflow: auto;
+    /* Keeps a focused link clear of the sticky header. */
+    scroll-padding-top: 40px;
+}
+/* Above the bars, whose opacity would otherwise draw them over the header. */
+.job-coverage-scroll th {
+    z-index: 1;
+}
+/* Cut off at a phone's edge, a part-filled bar would look full. */
+@media (max-width: 480px) {
+    .job-coverage-bar {
+        display: none;
+    }
 }
