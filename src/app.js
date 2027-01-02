@@ -9736,9 +9736,8 @@ function renderLandingPage() {
     <section class="landing-card landing-qualify">
         <h2 class="landing-heading">Pipelines</h2>
         <p>
-            Each pipeline is a processing routine of its own, and more will be added over time. So far, all of them
-            take assets that are listed within a public Dandiset and are valid NWB files. Each one then sets further
-            conditions.
+            Each pipeline is a processing routine of its own. So far, all of them take assets that are listed within a
+            public Dandiset and are valid NWB files. Each one then sets further conditions.
         </p>
         <h3 class="landing-subheading">LFP extraction</h3>
         <p>
