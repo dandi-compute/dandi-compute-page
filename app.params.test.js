@@ -206,7 +206,7 @@ describe("the Overview tab", () => {
             return answer(url);
         });
         await openPage("?view=params");
-        const sections = [...runs().querySelectorAll("#params-in-use .params-pipeline")].map((heading) => [
+        const sections = [...runs().querySelectorAll("#params-in-use .landing-subheading")].map((heading) => [
             heading.textContent,
             heading.nextElementSibling.textContent,
         ]);

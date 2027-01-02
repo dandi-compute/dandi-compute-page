@@ -363,14 +363,25 @@ describe("app unit behavior", () => {
         expect(document.querySelector(".site-dashboard-link").classList.contains("active")).toBe(false);
     });
 
-    it("renders the landing page with qualification conditions and resource links", () => {
-        const html = renderLandingPage();
-        expect(html).toContain("AIND Ephys pipeline qualification conditions");
-        expect(html).toContain("<code>ElectricalSeries</code>");
-        expect(html).toContain('href="?view=dashboard"');
-        expect(html).toContain("qualifying-aind-content-ids");
-        expect(html).toContain("Explore &amp; resources");
-        expect(html).toContain('href="?view=curation"');
+    it("renders the landing page with how it runs, every pipeline's conditions and resource links", () => {
+        document.body.innerHTML = renderLandingPage();
+        const texts = (selector) => [...document.querySelectorAll(selector)].map((element) => element.textContent);
+        const links = [...document.querySelectorAll("a")].map((link) => link.getAttribute("href"));
+        expect(texts("h2")).toEqual(["How it runs", "Pipelines", "Explore & resources"]);
+        expect(texts("h3")).toEqual(["LFP extraction", "AIND Ephys"]);
+        expect(document.body.textContent).toContain("runs passively");
+        expect(links).toEqual(
+            expect.arrayContaining([
+                "?view=params",
+                "?view=dashboard",
+                "?view=dashboard&pipeline=lfp",
+                "?view=dashboard&pipeline=aind-ephys",
+                "?view=curation",
+                "https://github.com/dandi-cache/qualifying-lfp-content-ids#readme",
+                "https://github.com/dandi-cache/qualifying-aind-content-ids#aind-ephys-qualification-conditions",
+                "https://github.com/dandi/helpdesk/discussions",
+            ])
+        );
     });
 
     it("includes all test-only dandisets used to scope dashboard and tests views", () => {
@@ -4764,7 +4775,7 @@ describe("live squeue monitor", () => {
     it("hides the submitter on the dashboard across refreshes", async () => {
         vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
         vi.setSystemTime(NOW);
-        document.body.innerHTML = `<div class="page-content"><h1>AIND Ephys Pipeline Results</h1></div>`;
+        document.body.innerHTML = `<div class="page-content"><h1>Pipeline Results</h1></div>`;
         global.fetch = serveGlobalLogs({ "monitor/2026-11-05": snapshotFiles("14/20261105T144502-squeue") });
 
         await initSqueueMonitor({ hiddenJobNames: SQUEUE_INFRASTRUCTURE_JOB_NAMES });
@@ -5329,7 +5340,7 @@ describe("live squeue monitor", () => {
     it("mounts above the dashboard title, polls, and keeps the last snapshot when a refresh fails", async () => {
         vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
         vi.setSystemTime(NOW);
-        document.body.innerHTML = `<div class="page-content"><h1>AIND Ephys Pipeline Results</h1></div>`;
+        document.body.innerHTML = `<div class="page-content"><h1>Pipeline Results</h1></div>`;
         global.fetch = serveGlobalLogs({ "monitor/2026-11-05": snapshotFiles("14/20261105T144502-squeue") });
 
         const first = initSqueueMonitor();
