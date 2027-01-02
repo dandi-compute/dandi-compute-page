@@ -9093,8 +9093,7 @@ function renderParamsOverview() {
                 we register a new file and point the set's name at it.
             </li>
             <li>
-                <strong>Every job records the checksum of its file,</strong> so a result can be traced to its exact
-                values.
+                <strong>Every job tracks provenance.</strong>
             </li>
             <li>
                 <strong>Earlier files stay registered.</strong> You can
