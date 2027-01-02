@@ -9079,7 +9079,8 @@ function renderParamsOverview() {
         <h2 class="landing-heading">How we choose params</h2>
         <p>
             DANDI Compute runs passively. It finds <a href="./">qualifying assets</a> on the DANDI Archive and
-            processes them without anyone asking for it, so nobody is there to tune the parameters for each one.
+            processes them without anyone explicitly triggering the tasks, so the parameters of individual jobs are
+            rarely tuned for a specific asset.
         </p>
         <p>
             Instead, every asset is processed with the same small number of established parameter sets, one for each
