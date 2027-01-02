@@ -9083,11 +9083,11 @@ function renderParamsOverview() {
             rarely tuned for a specific asset.
         </p>
         <p>
-            Instead, every asset is processed with the same small number of established parameter sets, one for each
-            spike sorter we run, as determined from community recommendations. Their values are the pipeline's own
-            defaults with a few changes of ours. They read NWB files, never skip a recording for its bad channels, and
-            estimate motion in a way that needs less memory. Using the same sets everywhere means that results can be
-            compared from one Dandiset to the next.
+            Instead, every asset is processed with the same small number of established parameter sets, as determined
+            from community recommendations. Their values are the pipeline's own defaults with a few changes of ours.
+            They read NWB files, never skip a recording for its bad channels, and estimate motion in a way that needs
+            less memory. Using the same sets everywhere means that results can be compared from one Dandiset to the
+            next.
         </p>
         <ul class="landing-conditions">
             <li>
