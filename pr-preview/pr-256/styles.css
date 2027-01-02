@@ -4080,6 +4080,27 @@ a.prov-hash-link:hover {
     overflow-x: auto;
 }
 
+.params-pipeline {
+    margin: 18px 0 4px;
+    color: var(--color-text);
+    font-size: 1em;
+    font-weight: 600;
+}
+
+.params-pipeline:first-child {
+    margin-top: 0;
+}
+
+#params-in-use thead th {
+    white-space: nowrap;
+}
+
+/* The same widths for every pipeline, so that the tables line up. */
+#params-in-use th:first-child,
+#params-in-use th:nth-child(2):not(:last-child) {
+    width: 8.5em;
+}
+
 .landing-note {
     font-size: 0.9em;
 }

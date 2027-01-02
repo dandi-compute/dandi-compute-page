@@ -33,7 +33,15 @@ const jobs = [
 ].map(([id, pipeline, version]) => [id, "000777", "sub-a/sub-a.nwb", pipeline, version, "p", "c", "successful"]);
 const toTsv = (rows) => rows.map((row) => row.join("\t")).join("\n") + "\n";
 const RESPONSES = {
-    [`${CORE}/queue/pipeline_configs.json`]: { pipelines: { "aind+ephys": { params: ["default", "lupin"] } } },
+    [`${CORE}/queue/pipeline_configs.json`]: {
+        pipelines: {
+            "aind+ephys": { params: ["default", "lupin"] },
+            lfp: { params: ["default"] },
+            "new+kind": { params: ["first"] },
+        },
+    },
+    [`${CORE}/lfp_pipeline/registries/registered_params.json`]: { default: { path: "lfp.json", md5: "lfp" } },
+    [`${CORE}/lfp_pipeline/params/lfp.json`]: { filter_order: 4 },
     [`${AIND}/registries/registered_params.json`]: PARAMS,
     [`${AIND}/registries/registered_configs.json`]: {
         v8: registered("v8.config"),
@@ -158,17 +166,32 @@ describe("the Params page's tabs", () => {
 });
 
 describe("the Overview tab", () => {
-    it("explains the approach and lists the sets in use in the queue's order", async () => {
+    it("explains the approach and lists each pipeline's sets in the queue's order", async () => {
         await openPage("?view=params");
         expect(document.querySelector("h1").textContent).toBe("Pipeline Params");
         expect(document.querySelector(".page-subtitle").textContent).toBe("");
         expect(runs().textContent).toContain("small number of established parameter sets");
-        const rows = [...runs().querySelectorAll("#params-in-use tbody tr")].map((tr) =>
-            [...tr.cells].map((cell) => cell.textContent)
-        );
-        expect(rows).toEqual([
-            ["default", "Kilosort 4", "1.5.3", "The current defaults."],
-            ["lupin", "Lupin", "1.5.3", "The current Lupin set."],
+
+        const tables = [...runs().querySelectorAll("#params-in-use table")].map((table) => [
+            table.previousElementSibling.textContent,
+            ...[...table.rows].map((row) => [...row.cells].map((cell) => cell.textContent)),
+        ]);
+        expect(tables).toEqual([
+            [
+                "aind-ephys",
+                ["Set", "Spike sorter", "Description"],
+                ["default", "Kilosort 4", "The current defaults."],
+                ["lupin", "Lupin", "The current Lupin set."],
+            ],
+            ["lfp", ["Set", "Description"], ["default", "No description yet."]],
+            // A pipeline whose files the page does not find is still listed.
+            ["new-kind", ["Set", "Description"], ["first", "No description yet."]],
+        ]);
+        const links = [...runs().querySelectorAll("#params-in-use a")].map((link) => link.href.split("/").slice(-3));
+        expect(links).toEqual([
+            ["aind_ephys_pipeline", "params", "default-3.json"],
+            ["aind_ephys_pipeline", "params", "lupin-3.json"],
+            ["lfp_pipeline", "params", "lfp.json"],
         ]);
     });
 
