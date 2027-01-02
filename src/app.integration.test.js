@@ -1045,12 +1045,14 @@ describe("progressive queue loading", () => {
                 <div class="log-modal-box">
                     <span id="log-modal-title"></span>
                     <a id="log-modal-external">↗ Open</a>
+                    <button id="log-modal-share" hidden></button>
                     <button id="log-modal-close"></button>
                     <div id="log-modal-body"></div>
                 </div>
             </div>`;
         const modal = () => document.getElementById("log-modal");
-        const openHref = () => document.getElementById("log-modal-external").getAttribute("href");
+        const share = () => document.getElementById("log-modal-share");
+        const LOG_REF = "job-000000000000/nextflow.log";
         // initModal listens on the document, which outlives the modal of a test.
         const listening = new AbortController();
         afterAll(() => listening.abort());
@@ -1074,30 +1076,12 @@ describe("progressive queue loading", () => {
             await hydrationIdle();
         };
 
-        it("opens the log and is dropped on closing", async () => {
+        it("is the page's address while the log is open, and what Share link copies", async () => {
+            const writeText = vi.fn().mockResolvedValue();
+            vi.stubGlobal("navigator", { clipboard: { writeText } });
             document.title = "the page";
-            await load(`?view=dashboard&job=job-000000000000&log=nextflow.log`);
-            openLinkedLog();
-            await vi.waitFor(() => expect(modal().textContent).toContain("the log text"));
-
-            expect(modal().hidden).toBe(false);
-            expect(modal().classList.contains("log-modal-full")).toBe(true);
-            expect(document.getElementById("log-modal-title").textContent).toBe("Nextflow Log — job-000000000000");
-            expect(document.title).toBe("Nextflow Log — job-000000000000");
-            expect(document.activeElement.id).toBe("log-modal-body");
-            expect(openHref()).not.toContain("log=");
-            expect(document.getElementById("log-modal-external").textContent).toBe("↗ Raw file");
-
-            document.getElementById("log-modal-close").click();
-            expect(modal().hidden).toBe(true);
-            expect(modal().classList.contains("log-modal-full")).toBe(false);
-            expect(document.title).toBe("the page");
-            const params = new URLSearchParams(window.location.search);
-            expect([params.has("log"), params.get("job")]).toEqual([false, "job-000000000000"]);
-        });
-
-        it("is where Open leads from a job's card", async () => {
-            await load("?view=dashboard");
+            await load("?view=dashboard&status=failed");
+            const listAddress = window.location.search;
             openSection(document, "logs");
             await hydrationIdle(); // opening a section redraws its card
             const button = document.querySelector("#runs .log-link");
@@ -1105,34 +1089,60 @@ describe("progressive queue loading", () => {
             button.click();
             await vi.waitFor(() => expect(modal().textContent).toContain("the log text"));
 
-            expect(openHref()).toBe("?view=dashboard&job=job-000000000000&log=nextflow.log");
-            expect(modal().classList.contains("log-modal-full")).toBe(false);
+            expect(window.location.search).toBe(`${listAddress}&log=${LOG_REF}`);
+            expect(document.title).toBe("Nextflow Log — job-000000000000");
+            expect(document.activeElement.id).toBe("log-modal-body");
+            expect(share().hidden).toBe(false);
+            expect(document.getElementById("log-modal-external").hidden).toBe(true);
+            share().click();
+            await vi.waitFor(() => expect(share().textContent).toBe("Link copied"));
+            expect(writeText).toHaveBeenCalledExactlyOnceWith(window.location.href);
+
             document.getElementById("log-modal-close").click();
+            expect(window.location.search).toBe(listAddress);
+            expect(document.title).toBe("the page");
             expect(document.activeElement).toBe(button);
+            vi.unstubAllGlobals();
         });
 
-        it("says so when the job has no such file", async () => {
-            await load("?view=dashboard&job=job-000000000000&log=%3Cb%3Enope");
-            openLinkedLog();
-            expect(modal().textContent).toContain("This job has no log file named <b>nope.");
+        it("opens the log over the same list", async () => {
+            await load(`?view=dashboard&log=${LOG_REF}`);
+            openLinkedLog(getRunsInScope());
+            await vi.waitFor(() => expect(modal().textContent).toContain("the log text"));
+
+            expect(modal().hidden).toBe(false);
+            expect(window.location.search).toContain(`&log=${LOG_REF}`);
+            expect(document.querySelectorAll("#runs .run-entry")).toHaveLength(1);
         });
 
-        it("is kept in the hint to look for the job in the archive", async () => {
-            await load("?view=dashboard&job=job-999999999999&log=nextflow.log");
-            openLinkedLog();
-            expect(modal().hidden).toBe(true);
-            const href = document.querySelector("#runs .runs-empty-link").getAttribute("href");
-            expect(new URLSearchParams(href).get("log")).toBe("nextflow.log");
-        });
-
-        it.each(["job=job-000000000000", "log=nextflow.log"])(
-            "opens nothing for an address with only %s",
-            async (part) => {
-                await load(`?view=dashboard&${part}`);
-                openLinkedLog();
-                expect(modal().hidden).toBe(true);
+        it.each([
+            ["has no such file", "job-000000000000/%3Cb%3Enope", "job-000000000000 has no log file named <b>nope.", 0],
+            ["is not on the page", "job-999999999999/nextflow.log", "job-999999999999 is not on this page.", 1],
+        ])("says so when the job %s", async (_label, logRef, expectedText, expectedLinks) => {
+            await load(`?view=dashboard&log=${logRef}`);
+            openLinkedLog(getRunsInScope());
+            expect(modal().textContent).toContain(expectedText);
+            const links = [...modal().querySelectorAll("#log-modal-body a")];
+            expect(links).toHaveLength(expectedLinks);
+            for (const link of links) {
+                const params = new URLSearchParams(link.getAttribute("href"));
+                expect([params.get("view"), params.get("log")]).toEqual(["archive", logRef]);
             }
-        );
+        });
+
+        it("closes the log when Back leaves its address", async () => {
+            await load(`?view=dashboard&log=${LOG_REF}`);
+            openLinkedLog(getRunsInScope());
+            window.history.replaceState(null, "", "/?view=dashboard");
+            window.dispatchEvent(new PopStateEvent("popstate"));
+            expect(modal().hidden).toBe(true);
+        });
+
+        it("opens nothing for an address without one", async () => {
+            await load("?view=dashboard");
+            openLinkedLog(getRunsInScope());
+            expect(modal().hidden).toBe(true);
+        });
     });
 
     it("promotes an expanded run to the front of the hydration queue", async () => {

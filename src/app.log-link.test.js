@@ -61,8 +61,8 @@ describe("opening the page at a log's link", () => {
 
     afterEach(() => vi.unstubAllGlobals());
 
-    it("shows each kind of archived log, whose buttons link to the archive", async () => {
-        window.history.replaceState(null, "", `/?view=archive&job=${JOB_ID}&log=nextflow.log`);
+    it("shows each kind of archived log, and names it in the address", async () => {
+        window.history.replaceState(null, "", `/?view=archive&log=${JOB_ID}/nextflow.log`);
         document.dispatchEvent(new Event("DOMContentLoaded"));
         const body = document.getElementById("log-modal-body");
         await vi.waitFor(() => expect(body.textContent).toBe("the log text"));
@@ -76,11 +76,10 @@ describe("opening the page at a log's link", () => {
         const openLog = async (label, selector) => {
             [...document.querySelectorAll("#runs .log-link")].find((button) => button.textContent === label).click();
             await vi.waitFor(() => expect(body.querySelector(selector)).not.toBeNull());
-            return document.getElementById("log-modal-external").getAttribute("href");
+            return new URLSearchParams(window.location.search).get("log");
         };
-        const linkTo = (name) => `?view=archive&job=${JOB_ID}&log=${name}`;
-        expect(await openLog("Nextflow Log", "pre")).toBe(linkTo("nextflow.log"));
-        expect(await openLog("Task Trace", "table")).toBe(linkTo("trace.txt"));
-        expect(await openLog("Pipeline DAG", "iframe")).toBe(linkTo("dag.html"));
+        expect(await openLog("Nextflow Log", "pre")).toBe(`${JOB_ID}/nextflow.log`);
+        expect(await openLog("Task Trace", "table")).toBe(`${JOB_ID}/trace.txt`);
+        expect(await openLog("Pipeline DAG", "iframe")).toBe(`${JOB_ID}/dag.html`);
     });
 });

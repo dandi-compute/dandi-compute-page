@@ -1855,18 +1855,6 @@ details[open] > .run-section-title::before {
     box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
 }
 
-/* A log opened from its own link fills the window. */
-.log-modal-full {
-    padding: 0;
-}
-.log-modal-full .log-modal-box {
-    border: none;
-    border-radius: 0;
-    height: 100%;
-    max-height: none;
-    max-width: none;
-}
-
 .log-modal-header {
     display: flex;
     align-items: center;
@@ -1905,6 +1893,11 @@ details[open] > .run-section-title::before {
     transition:
         border-color 0.15s,
         background 0.15s;
+}
+button.log-modal-btn-external {
+    background: none;
+    cursor: pointer;
+    font-family: inherit;
 }
 .log-modal-btn-external:hover {
     border-color: var(--color-accent);

@@ -46,5 +46,5 @@ Some details are easy to get wrong.
 - A card's sections, such as Logs and Reports, hold only their heading until they are opened. Click the section's `summary` before looking for its content.
 - In the tree layout (`?layout=tree`), cards do not exist until the groups around them are opened. Wait for `details.dandiset-group` instead.
 - If all jobs belong to one Dandiset, its group starts open in the tree layout, so a click closes it.
-- `?view=dashboard&job=<job ID>&log=<file name>` opens that log file once the jobs are loaded. The name is that of the file in the job's `logs/` directory.
+- `?view=dashboard&log=<job ID>/<file name>` opens that log file once the jobs are loaded. The file is one of the job's `logs/` directory.
 - On `?view=issues`, the scan of the logs is finished when `.stat-scanning` is gone.
