@@ -4,6 +4,7 @@
 
 ### 🚀 Enhancement
 
+- Renamed the Params tab to Parameters, and listed Common Issues before Archived Runs. ([#259](https://github.com/dandi-compute/dandi-compute-page/pull/259))
 - Added a Work Directory section to the Status page. It shows how much space each folder of the cluster's work directory takes, measured once a day, with a link from each job's folder to the job. ([#258](https://github.com/dandi-compute/dandi-compute-page/pull/258))
 - Made the Welcome page introduce DANDI Compute as a whole and how it runs, with a section for each pipeline in place of only the AIND Ephys conditions. ([#257](https://github.com/dandi-compute/dandi-compute-page/pull/257))
 - Renamed the top bar to "DANDI", which now links to the archive, and "Compute", and the Dashboard's heading to "Pipeline Results". ([#257](https://github.com/dandi-compute/dandi-compute-page/pull/257))
@@ -41,6 +42,7 @@
 
 ### 🐛 Bug Fix
 
+- Fixed the Curation page's script, which failed when a curation was started. It no longer passes a `curation_dict`, so the GUI starts its own. ([#259](https://github.com/dandi-compute/dandi-compute-page/pull/259))
 - Fixed log links that copied or named another log after Back and Forward, and ones that called a job archived when the job list had failed to load. ([#255](https://github.com/dandi-compute/dandi-compute-page/pull/255))
 - Counted failed jobs without a recorded failed step as "other" from the first render, so a `failure:other` search no longer starts empty and fills up as traces load. ([#251](https://github.com/dandi-compute/dandi-compute-page/pull/251))
 - Fixed quality control plots and cards missing for jobs that keep them directly under `derivatives/`, where capsules now write them, instead of under `derivatives/visualization/`. ([#244](https://github.com/dandi-compute/dandi-compute-page/pull/244))
