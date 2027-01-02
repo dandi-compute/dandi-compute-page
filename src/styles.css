@@ -4493,7 +4493,7 @@ a.prov-hash-link:hover {
 .checksum-detail {
     color: var(--squeue-dim);
 }
-.checksum-bar {
+.coverage-bar {
     display: inline-block;
     position: relative;
     width: 120px;
@@ -4504,7 +4504,7 @@ a.prov-hash-link:hover {
     overflow: hidden;
     vertical-align: middle;
 }
-.checksum-bar-fill {
+.coverage-bar-fill {
     position: absolute;
     inset: 0 auto 0 0;
     background: #3fb950;
@@ -4521,4 +4521,57 @@ a.prov-hash-link:hover {
     text-align: left;
     padding: 4px 0;
     color: var(--squeue-dim);
+}
+
+/* Job coverage (the Status page) */
+.job-coverage-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 14px;
+    padding: 6px 0;
+}
+.job-coverage-row strong {
+    min-width: 7em;
+}
+summary.job-coverage-row {
+    cursor: pointer;
+}
+summary.job-coverage-row::-webkit-details-marker {
+    display: none;
+}
+summary.job-coverage-row::before {
+    content: "▸";
+    color: var(--squeue-dim);
+}
+details[open] > summary.job-coverage-row::before {
+    content: "▾";
+}
+.job-coverage-share {
+    min-width: 3.5em;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+.job-coverage-count {
+    min-width: 23em;
+}
+.job-coverage-stale {
+    color: #d29922;
+}
+.job-coverage-scroll {
+    max-height: 24em;
+    margin: 0 0 10px;
+    overflow: auto;
+    /* Keeps a focused link clear of the sticky header. */
+    scroll-padding-top: 40px;
+}
+/* Above the bars, whose opacity would otherwise draw them over the header. */
+.job-coverage-scroll th {
+    z-index: 1;
+}
+/* Cut off at a phone's edge, a part-filled bar would look full. */
+@media (max-width: 480px) {
+    .job-coverage-bar {
+        display: none;
+    }
 }
