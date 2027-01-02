@@ -4530,17 +4530,21 @@ a.prov-hash-link:hover {
 .job-coverage-row strong {
     min-width: 7em;
 }
-summary.job-coverage-row {
+summary.job-coverage-row,
+summary.work-usage-summary {
     cursor: pointer;
 }
-summary.job-coverage-row::-webkit-details-marker {
+summary.job-coverage-row::-webkit-details-marker,
+summary.work-usage-summary::-webkit-details-marker {
     display: none;
 }
-summary.job-coverage-row::before {
+summary.job-coverage-row::before,
+summary.work-usage-summary::before {
     content: "▸";
     color: var(--squeue-dim);
 }
-details[open] > summary.job-coverage-row::before {
+details[open] > summary.job-coverage-row::before,
+details[open] > summary.work-usage-summary::before {
     content: "▾";
 }
 .job-coverage-share {
@@ -4581,7 +4585,15 @@ details[open] > summary.job-coverage-row::before {
     margin: 0 0 6px;
     color: var(--squeue-dim);
 }
-/* Not the green of the other bars, which stands for work done. */
+.work-usage-error {
+    margin: 4px 0 10px;
+    overflow-wrap: anywhere;
+}
+/* Not the green of the other bars, which stands for work done. The darker track
+   keeps the fill apart from it for color-blind readers. */
+.work-usage-bar .coverage-bar {
+    background: rgba(255, 255, 255, 0.08);
+}
 .work-usage-bar .coverage-bar-fill {
     background: var(--color-accent);
 }
