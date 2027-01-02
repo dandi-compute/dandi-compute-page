@@ -363,14 +363,24 @@ describe("app unit behavior", () => {
         expect(document.querySelector(".site-dashboard-link").classList.contains("active")).toBe(false);
     });
 
-    it("renders the landing page with qualification conditions and resource links", () => {
-        const html = renderLandingPage();
-        expect(html).toContain("AIND Ephys pipeline qualification conditions");
-        expect(html).toContain("<code>ElectricalSeries</code>");
-        expect(html).toContain('href="?view=dashboard"');
-        expect(html).toContain("qualifying-aind-content-ids");
-        expect(html).toContain("Explore &amp; resources");
-        expect(html).toContain('href="?view=curation"');
+    it("renders the landing page with how it runs, every pipeline's conditions and resource links", () => {
+        document.body.innerHTML = renderLandingPage();
+        const texts = (selector) => [...document.querySelectorAll(selector)].map((element) => element.textContent);
+        const links = [...document.querySelectorAll("a")].map((link) => link.getAttribute("href"));
+        expect(texts("h2")).toEqual(["How it runs", "Pipelines", "Explore & resources"]);
+        expect(texts("h3")).toEqual(["LFP extraction", "AIND Ephys"]);
+        expect(document.body.textContent).toContain("runs passively");
+        expect(links).toEqual(
+            expect.arrayContaining([
+                "?view=params",
+                "?view=dashboard",
+                "?view=dashboard&pipeline=lfp",
+                "?view=dashboard&pipeline=aind-ephys",
+                "?view=curation",
+                "https://github.com/dandi-cache/qualifying-lfp-content-ids#readme",
+                "https://github.com/dandi-cache/qualifying-aind-content-ids#aind-ephys-qualification-conditions",
+            ])
+        );
     });
 
     it("includes all test-only dandisets used to scope dashboard and tests views", () => {

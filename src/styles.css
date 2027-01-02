@@ -4036,10 +4036,6 @@ a.prov-hash-link:hover {
     margin: 6px 0;
 }
 
-.landing-conditions-sub {
-    margin-top: -4px;
-}
-
 .landing-resources-table {
     width: 100%;
     border-collapse: collapse;
@@ -4080,14 +4076,14 @@ a.prov-hash-link:hover {
     overflow-x: auto;
 }
 
-.params-pipeline {
+.landing-subheading {
     margin: 18px 0 4px;
     color: var(--color-text);
     font-size: 1em;
     font-weight: 600;
 }
 
-.params-pipeline:first-child {
+.landing-subheading:first-child {
     margin-top: 0;
 }
 
