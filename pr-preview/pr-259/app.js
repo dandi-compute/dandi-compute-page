@@ -1967,11 +1967,15 @@ async function loadAindPipelineRegistries() {
 // Memoized registry load so init() and loadQueueData() can share one in-flight
 // fetch; kicked off without await so it overlaps the queue-state/blob fetches.
 // loadAindPipelineRegistries never rejects (it warns and falls back to raw
-// values), so awaiting this promise cannot introduce a new failure mode.
+// values), so awaiting this promise cannot introduce a new failure mode. One
+// that came back without a registry is not kept, so that the next call tries again.
 let _registriesReady = null;
 
 function ensureRegistriesLoaded() {
-    if (!_registriesReady) _registriesReady = loadAindPipelineRegistries();
+    _registriesReady ??= loadAindPipelineRegistries().then((registries) => {
+        if (PARAMS_REGISTRY.length === 0 || CONFIG_REGISTRY.length === 0) _registriesReady = null;
+        return registries;
+    });
     return _registriesReady;
 }
 
@@ -8110,23 +8114,23 @@ function renderCompareShell({ kind, hideSame }) {
     const kinds = Object.entries(COMPARE_KINDS)
         .map(
             ([key, { label }]) =>
-                `<a class="page-tab"${key === kind ? ' aria-current="true"' : ""} href="${e(paramsTabUrl("compare", key === "params" ? {} : { what: key }))}">${e(label)}</a>`
+                `<a class="page-tab" data-view="compare-${key}"${key === kind ? ' aria-current="true"' : ""} href="${e(paramsTabUrl("compare", key === "params" ? {} : { what: key }))}">${e(label)}</a>`
         )
         .join("");
     const { hideSameLabel } = COMPARE_KINDS[kind];
     return `<section class="compare-card">
     <nav class="page-tabs compare-kinds" aria-label="What to compare">${kinds}</nav>
     <div class="compare-pickers">
-        <label class="compare-picker"><span>From</span><select id="compare-from" disabled><option>Loading…</option></select></label>
-        <button type="button" id="compare-swap" class="params-toolbar-btn" aria-label="Swap From and To" title="Swap From and To" disabled>⇄</button>
-        <label class="compare-picker"><span>To</span><select id="compare-to" disabled><option>Loading…</option></select></label>
-        ${hideSameLabel ? `<label class="compare-toggle"><input type="checkbox" id="compare-hide-same"${hideSame ? " checked" : ""} disabled> ${hideSameLabel}</label>` : ""}
-        ${kind === "params" ? `<button type="button" id="compare-download" class="params-toolbar-btn" disabled>Download TSV</button>` : ""}
+        <label class="compare-picker"><span>From</span><select data-part="from" disabled><option>Loading…</option></select></label>
+        <button type="button" data-part="swap" class="params-toolbar-btn" aria-label="Swap From and To" title="Swap From and To" disabled>⇄</button>
+        <label class="compare-picker"><span>To</span><select data-part="to" disabled><option>Loading…</option></select></label>
+        ${hideSameLabel ? `<label class="compare-toggle"><input type="checkbox" data-part="hide-same"${hideSame ? " checked" : ""} disabled> ${hideSameLabel}</label>` : ""}
+        ${kind === "params" ? `<button type="button" data-part="download" class="params-toolbar-btn" disabled>Download TSV</button>` : ""}
     </div>
-    <dl id="compare-about" class="compare-about"></dl>
-    <p id="compare-status" class="visually-hidden" role="status"></p>
-    <div id="compare-missing"></div>
-    <div id="compare-result" aria-busy="true"></div>
+    <dl data-part="about" class="compare-about"></dl>
+    <p data-part="status" class="visually-hidden" role="status"></p>
+    <div data-part="missing"></div>
+    <div data-part="result" aria-busy="true"></div>
 </section>`;
 }
 
@@ -8153,7 +8157,7 @@ async function initCompareTab(container) {
     const { kind } = state;
     const { label, loadChoices, compare, render } = COMPARE_KINDS[kind];
     container.innerHTML = renderCompareShell(state);
-    const element = (id) => container.querySelector(`#compare-${id}`);
+    const element = (part) => container.querySelector(`[data-part="${part}"]`);
 
     function showResult(html) {
         element("result").innerHTML = html;
@@ -8170,7 +8174,7 @@ async function initCompareTab(container) {
     } catch (err) {
         for (const id of ["from", "to"]) element(id).innerHTML = "<option>—</option>";
         showResult(renderCompareNote(`Could not load the ${label.toLowerCase()}. ${err?.message ?? ""}`));
-        return;
+        return false;
     }
 
     let pair = chooseComparedPair(choices, state);
@@ -8209,6 +8213,7 @@ async function initCompareTab(container) {
         } catch (err) {
             if (current === generation) showResult(renderCompareNote(err?.message ?? "Could not compare the two."));
         }
+        container.closest(".params-panel")?.toggleAttribute("data-failed", result === null);
     }
 
     function choose(from, to) {
@@ -9215,12 +9220,10 @@ function paramsTabUrl(tab, params = {}) {
     return `?${new URLSearchParams({ view: "params", ...(tab === "overview" ? {} : { tab }), ...params })}`;
 }
 
-function createParamsPanel(tab) {
-    const panel = document.createElement("div");
-    panel.className = "params-panel";
-    panel.dataset.tab = tab;
-    panel.hidden = true;
-    return panel;
+// What the page shows: a tab or, on Compare, one of the kinds of comparison.
+function parseParamsView(search = window.location.search) {
+    const tab = parseParamsTab(search);
+    return tab === "compare" ? `compare-${parseCompareState(search).kind}` : tab;
 }
 
 function renderParamsTabs() {
@@ -9256,7 +9259,7 @@ function renderParamsInUse(pipelines) {
                 })
                 .join("");
             return group(
-                `<table class="landing-resources-table"><thead><tr><th scope="col">Set</th>${hasSorters ? '<th scope="col">Spike sorter</th>' : ""}<th scope="col">Description</th></tr></thead><tbody>${rows}</tbody></table>`
+                `<div class="params-pipeline-table"><table class="landing-resources-table"><thead><tr><th scope="col">Set</th>${hasSorters ? '<th scope="col">Spike sorter</th>' : ""}<th scope="col">Description</th></tr></thead><tbody>${rows}</tbody></table></div>`
             );
         })
         .join("");
@@ -9352,52 +9355,76 @@ async function initParamsOverview(container) {
     container.innerHTML = renderParamsOverview();
     const pipelines = await loadParamsInUse().catch(() => null);
     container.querySelector("#params-in-use").innerHTML = renderParamsInUse(pipelines);
+    return pipelines !== null && pipelines.every(({ sets }) => sets !== null);
 }
 
 async function loadParamsPage() {
     setPageCopy("Pipeline Parameters", "");
-    const runs = document.getElementById("runs");
-    runs.innerHTML = renderParamsTabs();
-    runs.append(...Object.keys(PARAMS_TABS).map(createParamsPanel));
+    document.getElementById("runs").innerHTML = renderParamsTabs();
     showDiffResults();
-    await showParamsTab();
+    await showParamsView();
 }
 
-const paramsPanel = (tab) => document.querySelector(`#runs > .params-panel[data-tab="${tab}"]`);
+const paramsPanel = (view) => document.querySelector(`#runs > .params-panel[data-view="${view}"]`);
 
-// Show the tab the address names. A panel is built once and then only hidden, so
-// that going back and forth is instant. It remembers the address it shows, and is
-// built anew for another one, such as a shared link to a different pair.
-async function showParamsTab() {
-    const current = parseParamsTab();
+// Show the view the address names. Each has a panel, which is built once and then
+// only hidden, so that going back and forth is instant. A panel remembers the
+// address it shows. It is built anew for another one, such as a shared link to a
+// different pair, or when something in it could not be loaded.
+async function showParamsView() {
     const address = window.location.search;
-    if (paramsPanel(current).dataset.address !== address) {
-        // A new element, so that what is still loading into the old one goes nowhere.
-        const panel = createParamsPanel(current);
+    const view = parseParamsView(address);
+    const tab = parseParamsTab(address);
+    const kept = paramsPanel(view);
+    const isKept = kept?.dataset.address === address && !kept.hasAttribute("data-failed");
+    const panel = isKept ? kept : document.createElement("div");
+    if (!isKept) {
+        panel.className = "params-panel";
+        panel.dataset.view = view;
         panel.dataset.address = address;
-        paramsPanel(current).replaceWith(panel);
     }
-    for (const link of document.querySelectorAll("#runs > .page-tabs .page-tab")) {
-        if (link.dataset.tab === current) link.setAttribute("aria-current", "page");
-        else link.removeAttribute("aria-current");
-    }
-    document.querySelector(".page-content")?.classList.toggle("params-page", current === "register");
-    for (const tab of Object.keys(PARAMS_TABS)) paramsPanel(tab).hidden = tab !== current;
+    const hadFocus = document.activeElement?.closest("#runs > .params-panel:not([hidden])");
 
-    const panel = paramsPanel(current);
-    if (panel.childElementCount > 0) return;
-    const { intro, init } = PARAMS_TABS[current];
-    panel.innerHTML = `${intro ? `<p class="params-intro">${intro}</p>` : ""}<div></div>`;
-    try {
-        await init(panel.lastElementChild);
-    } catch (err) {
-        panel.innerHTML = `<p class="params-intro" role="alert">${e(err?.message || "The parameters could not be loaded.")}</p>`;
-        // Opening the tab again tries again.
-        delete panel.dataset.address;
+    // Replacing the old panel leaves what is still loading into it without effect.
+    if (isKept) panel.hidden = false;
+    else if (kept) kept.replaceWith(panel);
+    else document.getElementById("runs").append(panel);
+    for (const other of document.querySelectorAll("#runs > .params-panel")) other.hidden = other !== panel;
+    for (const link of document.querySelectorAll("#runs > .page-tabs .page-tab")) {
+        if (link.dataset.tab !== tab) {
+            link.removeAttribute("aria-current");
+            continue;
+        }
+        link.setAttribute("aria-current", "page");
+        // The tab leads back to the kind of comparison last shown.
+        link.dataset.view = view;
     }
+    document.querySelector(".page-content")?.classList.toggle("params-page", tab === "register");
+
+    const { intro, init } = PARAMS_TABS[tab];
+    let isLoaded = true;
+    let loading = null;
+    if (!isKept) {
+        panel.innerHTML = `${intro ? `<p class="params-intro">${intro}</p>` : ""}<div></div>`;
+        loading = init(panel.lastElementChild);
+    }
+    // The focus was on something that is no longer shown.
+    if (hadFocus && !document.activeElement?.closest("#runs > .params-panel:not([hidden])")) {
+        const kindLink = panel.querySelector(".compare-kinds [aria-current]");
+        const isSameTab = hadFocus.dataset.view.startsWith("compare-") && tab === "compare";
+        const target = isSameTab ? kindLink : document.querySelector("#runs > .page-tabs [aria-current]");
+        target?.focus({ preventScroll: true });
+    }
+    try {
+        isLoaded = (await loading) !== false;
+    } catch (err) {
+        isLoaded = false;
+        panel.innerHTML = `<div class="error-state" role="alert"><p>${e(err?.message || "The parameters could not be loaded.")}</p></div>`;
+    }
+    if (!isLoaded) panel.setAttribute("data-failed", "");
 }
 
-// Links between the tabs switch in place. A full load of the page would flash,
+// Links between the views switch in place. A full load of the page would flash,
 // and start everything over.
 function initParamsNavigation() {
     document.addEventListener("click", (evt) => {
@@ -9407,14 +9434,13 @@ function initParamsNavigation() {
         if (!link || (link.target && link.target !== "_self")) return;
         evt.preventDefault();
         // A tab opens where it was left.
-        const left = link.dataset.tab ? paramsPanel(link.dataset.tab).dataset.address : null;
-        const address = left ?? link.getAttribute("href");
+        const address = paramsPanel(link.dataset.view)?.dataset.address ?? link.getAttribute("href");
         if (address !== window.location.search) window.history.pushState(null, "", address);
         if (!link.closest(".page-tabs")) window.scrollTo(0, 0);
-        showParamsTab();
+        showParamsView();
     });
     window.addEventListener("popstate", () => {
-        if (_viewMode === "params") showParamsTab();
+        if (_viewMode === "params") showParamsView();
     });
 }
 
@@ -11587,11 +11613,7 @@ async function init() {
     }
 
     if (_viewMode === "params") {
-        try {
-            await loadParamsPage();
-        } catch (err) {
-            showError(err.message || "Failed to load the parameters.");
-        }
+        await loadParamsPage();
         return;
     }
     if (_viewMode === "curation") {
@@ -11654,7 +11676,7 @@ if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         loadParamsPage,
         parseParamsTab,
-        showParamsTab,
+        showParamsView,
         compareParams,
         compareLines,
         chooseComparedPair,

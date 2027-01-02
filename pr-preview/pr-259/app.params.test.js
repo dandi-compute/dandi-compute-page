@@ -9,7 +9,7 @@ const {
     compareParams,
     loadParamsPage,
     parseParamsTab,
-    showParamsTab,
+    showParamsView,
 } = require("./app");
 
 const INDEX_HTML = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
@@ -187,7 +187,7 @@ describe("the Overview tab", () => {
         expect(runs().textContent).toContain("small number of established parameter sets");
 
         const tables = [...runs().querySelectorAll("#params-in-use table")].map((table) => [
-            ...[...table.previousElementSibling.children].map((part) => part.textContent),
+            ...[...table.closest(".params-pipeline").firstElementChild.children].map((part) => part.textContent),
             ...[...table.rows].map((row) => [...row.cells].map((cell) => cell.textContent)),
         ]);
         expect(tables).toEqual([
@@ -241,7 +241,7 @@ describe("the Overview tab", () => {
 });
 
 describe("switching tabs", () => {
-    const shownTab = () => runs().querySelector(".params-panel:not([hidden])").dataset.tab;
+    const shownView = () => runs().querySelector(".params-panel:not([hidden])").dataset.view;
     const click = (selector, options = {}) => {
         const evt = new MouseEvent("click", { bubbles: true, cancelable: true, ...options });
         // jsdom cannot follow a link, so one that is not handled in place is stopped here.
@@ -264,13 +264,13 @@ describe("switching tabs", () => {
 
         expect(click(".page-tab[data-tab='register']")).toBe(true);
         await vi.waitFor(() => expect(runs().querySelector("#params-output")).not.toBeNull());
-        expect([shownTab(), window.location.search]).toEqual(["register", "?view=params&tab=register"]);
+        expect([shownView(), window.location.search]).toEqual(["register", "?view=params&tab=register"]);
         expect(document.querySelector(".page-content").classList.contains("params-page")).toBe(true);
         expect(texts(".page-tab[aria-current]")).toEqual(["Register"]);
 
         const requests = fetch.mock.calls.length;
         click(".page-tab[data-tab='overview']");
-        expect([shownTab(), window.location.search]).toEqual(["overview", "?view=params"]);
+        expect([shownView(), window.location.search]).toEqual(["overview", "?view=params"]);
         expect(runs().querySelector("#params-in-use")).toBe(overview);
         expect(document.querySelector(".page-content").classList.contains("params-page")).toBe(false);
         expect(fetch.mock.calls).toHaveLength(requests);
@@ -280,17 +280,17 @@ describe("switching tabs", () => {
         await openFromScratch("?view=params");
         click(".page-tab[data-tab='compare']");
         await vi.waitFor(() => expect(texts(".compare-summary strong")).toHaveLength(1));
-        change("#compare-to", "default-v1.5.2");
+        change("[data-part='to']", "default-v1.5.2");
         await vi.waitFor(() => expect(param("to")).toBe("default-v1.5.2"));
         const left = window.location.search;
 
         click(".page-tab[data-tab='overview']");
         click(".page-tab[data-tab='compare']");
         expect(window.location.search).toBe(left);
-        expect(runs().querySelector("#compare-to").value).toBe("default-v1.5.2");
+        expect(runs().querySelector("[data-part='to']").value).toBe("default-v1.5.2");
 
         window.history.back();
-        await vi.waitFor(() => expect(shownTab()).toBe("overview"));
+        await vi.waitFor(() => expect(shownView()).toBe("overview"));
         expect(window.location.search).toBe("?view=params");
     });
 
@@ -298,16 +298,77 @@ describe("switching tabs", () => {
         await openFromScratch("?view=params");
         // A name that is not in the list makes Compare write the address once it has loaded.
         window.history.pushState(null, "", "?view=params&tab=compare&from=default-v9");
-        const loaded = showParamsTab();
+        const loaded = showParamsView();
         click(".page-tab[data-tab='overview']");
         await loaded;
-        expect([shownTab(), window.location.search]).toEqual(["overview", "?view=params"]);
+        expect([shownView(), window.location.search]).toEqual(["overview", "?view=params"]);
+    });
+
+    it("keeps each kind of comparison as well, with the pair chosen in it", async () => {
+        await openFromScratch("?view=params&tab=compare&from=default-v1.5.2&to=default");
+        await vi.waitFor(() => expect(resultRows()).toHaveLength(3));
+        change("[data-part='to']", "lupin-v1.5.3");
+        await vi.waitFor(() => expect(param("to")).toBe("lupin-v1.5.3"));
+        const chosen = window.location.search;
+
+        expect(click(".compare-kinds [data-view='compare-config']")).toBe(true);
+        expect([shownView(), window.location.search]).toEqual([
+            "compare-config",
+            "?view=params&tab=compare&what=config",
+        ]);
+        await vi.waitFor(() =>
+            expect(runs().querySelector("[data-view='compare-config'] .compare-summary")).not.toBeNull()
+        );
+
+        // The tab leads back to the kind last shown, and the kind to the pair last chosen.
+        click(".page-tab[data-tab='overview']");
+        click(".page-tab[data-tab='compare']");
+        expect(shownView()).toBe("compare-config");
+        const requests = fetch.mock.calls.length;
+        click("[data-view='compare-config'] .compare-kinds [data-view='compare-params']");
+        expect([shownView(), window.location.search]).toEqual(["compare-params", chosen]);
+        expect(fetch.mock.calls).toHaveLength(requests);
+    });
+
+    it("builds a comparison anew for another address, and drops what was still loading", async () => {
+        await openFromScratch("?view=params");
+        window.history.pushState(null, "", "?view=params&tab=compare&from=default-v9");
+        const dropped = showParamsView();
+        window.history.pushState(null, "", "?view=params&tab=compare&from=default-v1.5.2&to=lupin");
+        await showParamsView();
+        await dropped;
+        expect(window.location.search).toBe("?view=params&tab=compare&from=default-v1.5.2&to=lupin");
+        expect(runs().querySelectorAll(".params-panel[data-view='compare-params']")).toHaveLength(1);
+        expect(runs().querySelector("[data-part='from']").value).toBe("default-v1.5.2");
+    });
+
+    it.each([
+        ["overview", "#params-in-use table"],
+        ["compare", ".compare-summary"],
+        ["register", "#params-output"],
+    ])("tries the %s tab again when it is opened after a failure", async (tab, loaded) => {
+        const answer = fetch.getMockImplementation();
+        fetch.mockImplementation(async () => new Response(null, { status: 503 }));
+        await openFromScratch(tab === "overview" ? "?view=params" : `?view=params&tab=${tab}`);
+        await vi.waitFor(() => expect(runs().querySelector(".params-panel").hasAttribute("data-failed")).toBe(true));
+
+        fetch.mockImplementation(answer);
+        click(`.page-tab[data-tab='${tab}']`);
+        await vi.waitFor(() => expect(runs().querySelector(loaded)).not.toBeNull());
+    });
+
+    it("moves the focus to the tab when what had it is no longer shown", async () => {
+        await openFromScratch("?view=params");
+        runs().querySelector(".landing-conditions a").focus();
+        click(".landing-conditions a");
+        expect(shownView()).toBe("compare-params");
+        expect(document.activeElement.textContent).toBe("Compare");
     });
 
     it("leaves a click that opens a new browser tab to the browser", async () => {
         await openFromScratch("?view=params");
         expect(click(".page-tab[data-tab='register']", { ctrlKey: true })).toBe(false);
-        expect(shownTab()).toBe("overview");
+        expect(shownView()).toBe("overview");
     });
 });
 
@@ -325,10 +386,10 @@ describe("the Register tab", () => {
         const answer = fetch.getMockImplementation();
         fetch.mockImplementation(async () => new Response(null, { status: 500 }));
         await openPage("?view=params&tab=register");
-        expect(texts("[data-tab='register'] [role='alert']")).toEqual(["Failed to load parameter schema (HTTP 500)."]);
+        expect(texts("[data-view='register'] [role='alert']")).toEqual(["Failed to load parameter schema (HTTP 500)."]);
 
         fetch.mockImplementation(answer);
-        await showParamsTab();
+        await showParamsView();
         expect(runs().querySelector("#params-output")).not.toBeNull();
     });
 });
@@ -336,16 +397,16 @@ describe("the Register tab", () => {
 describe("the Compare tab", () => {
     it("compares the first two sets in use, and offers each file once", async () => {
         await openPage("?view=params&tab=compare");
-        expect(texts("#compare-from option")).toEqual([
+        expect(texts("[data-part='from'] option")).toEqual([
             "default (default-v1.5.3)",
             "lupin (lupin-v1.5.3)",
             "default-v1.5.2",
         ]);
-        expect(texts("#compare-to option")).toEqual(["lupin (lupin-v1.5.3)", "default-v1.5.2"]);
+        expect(texts("[data-part='to'] option")).toEqual(["lupin (lupin-v1.5.3)", "default-v1.5.2"]);
         expect(texts(".compare-summary strong")).toEqual(["1 of 3 parameters differs"]);
         expect(resultRows()).toEqual([["sorter", 'null→"lupin"', "~ changed"]]);
-        expect(runs().querySelector("#compare-about dd code").textContent).toBe("skip");
-        expect(runs().querySelector("#compare-about").textContent).toContain("Selects Lupin <now>.");
+        expect(runs().querySelector("[data-part='about'] dd code").textContent).toBe("skip");
+        expect(runs().querySelector("[data-part='about']").textContent).toContain("Selects Lupin <now>.");
     });
 
     it("shows each kind of change under its section, and the unchanged ones on request", async () => {
@@ -358,7 +419,7 @@ describe("the Compare tab", () => {
             ["skip", "false→–", "− removed"],
         ]);
 
-        const toggle = runs().querySelector("#compare-hide-same");
+        const toggle = runs().querySelector("[data-part='hide-same']");
         toggle.checked = false;
         toggle.dispatchEvent(new Event("change", { bubbles: true }));
         expect(resultRows().at(-1)).toEqual(["sorter", "null", "same"]);
@@ -367,16 +428,16 @@ describe("the Compare tab", () => {
 
     it("keeps the pair in the address by names that do not move on, and swaps it", async () => {
         await openPage("?view=params&tab=compare");
-        change("#compare-to", "default-v1.5.2");
+        change("[data-part='to']", "default-v1.5.2");
         await vi.waitFor(() => expect(resultRows()).toHaveLength(3));
         expect([param("from"), param("to")]).toEqual(["default-v1.5.3", "default-v1.5.2"]);
 
-        runs().querySelector("#compare-swap").click();
+        runs().querySelector("[data-part='swap']").click();
         await vi.waitFor(() => expect(texts(".compare-table thead th")[1]).toBe("default-v1.5.2 → default-v1.5.3"));
         expect([param("from"), param("to")]).toEqual(["default-v1.5.2", "default-v1.5.3"]);
 
         // Choosing as From what To holds swaps them too.
-        change("#compare-from", "default-v1.5.3");
+        change("[data-part='from']", "default-v1.5.3");
         await vi.waitFor(() => expect(texts(".compare-table thead th")[1]).toBe("default-v1.5.3 → default-v1.5.2"));
     });
 
@@ -388,7 +449,7 @@ describe("the Compare tab", () => {
         );
         const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
         await openPage("?view=params&tab=compare");
-        runs().querySelector("#compare-download").click();
+        runs().querySelector("[data-part='download']").click();
         expect(click).toHaveBeenCalledOnce();
         expect(await blob.text()).toBe(
             'parameter\tdefault-v1.5.3\tlupin-v1.5.3\tchange\nspikesorting.sorter\tnull\t"lupin"\tchanged\n'
@@ -398,8 +459,8 @@ describe("the Compare tab", () => {
 
     it("shows the newest two configs as changed lines with their context", async () => {
         await openPage("?view=params&tab=compare&what=config");
-        expect(texts("#compare-from option")).toEqual(["default (v10)", "v9", "v8"]);
-        expect(runs().querySelector("#compare-from").value).toBe("v9");
+        expect(texts("[data-part='from'] option")).toEqual(["default (v10)", "v9", "v8"]);
+        expect(runs().querySelector("[data-part='from']").value).toBe("v9");
         expect(texts(".compare-summary .compare-badge")).toEqual(["+ 1 added", "− 1 removed"]);
         expect(texts(".compare-lines tbody tr")).toEqual([
             "1 unchanged line",
@@ -407,7 +468,7 @@ describe("the Compare tab", () => {
             "4 unchanged lines",
         ]);
 
-        change("#compare-from", "v8");
+        change("[data-part='from']", "v8");
         expect([param("what"), param("from"), param("to")]).toEqual(["config", "v8", "v10"]);
     });
 
@@ -430,15 +491,15 @@ describe("the Compare tab", () => {
                 : respond(url)
         );
         await openPage("?view=params&tab=compare");
-        const toggle = runs().querySelector("#compare-hide-same");
-        const download = runs().querySelector("#compare-download");
-        const shown = runs().querySelector("#compare-result").innerHTML;
+        const toggle = runs().querySelector("[data-part='hide-same']");
+        const download = runs().querySelector("[data-part='download']");
+        const shown = runs().querySelector("[data-part='result']").innerHTML;
 
-        change("#compare-to", "default-v1.5.2");
+        change("[data-part='to']", "default-v1.5.2");
         expect(download.disabled).toBe(true);
         toggle.click();
-        expect(runs().querySelector("#compare-result").innerHTML).toBe(shown);
-        expect(runs().querySelector("#compare-result").getAttribute("aria-busy")).toBe("true");
+        expect(runs().querySelector("[data-part='result']").innerHTML).toBe(shown);
+        expect(runs().querySelector("[data-part='result']").getAttribute("aria-busy")).toBe("true");
 
         await vi.waitFor(() => expect(finish).not.toBeNull());
         finish();
@@ -457,9 +518,9 @@ describe("the Compare tab", () => {
                 ? new Promise((resolve) => (answer = () => resolve(respond(url))))
                 : respond(url)
         );
-        change("#compare-to", "default-v1.5.2");
+        change("[data-part='to']", "default-v1.5.2");
         await vi.waitFor(() => expect(answer).not.toBeNull());
-        change("#compare-to", "lupin-v1.5.3");
+        change("[data-part='to']", "lupin-v1.5.3");
         await vi.waitFor(() => expect(resultRows()).toHaveLength(1));
         answer();
         await new Promise((resolve) => setTimeout(resolve, 20));
@@ -469,7 +530,7 @@ describe("the Compare tab", () => {
 
     it("says when the address names something that is not in the list", async () => {
         await openPage("?view=params&tab=compare&from=default-v9&to=default-v1.5.2");
-        expect(texts("#compare-missing")).toEqual([
+        expect(texts("[data-part='missing']")).toEqual([
             "default-v9 is not in the list, so default (default-v1.5.3) is shown instead.",
         ]);
         expect([param("from"), param("to")]).toEqual(["default-v1.5.3", "default-v1.5.2"]);
@@ -483,9 +544,9 @@ describe("the Compare tab", () => {
     it("compares the two newest versions of the AIND pipeline, and no others", async () => {
         await openPage("?view=params&tab=compare&what=pipeline");
         // One commit has one entry, as 1.5.3 and v1.5.3 do, and 1.10 comes after 1.5.
-        expect(texts("#compare-from option")).toEqual(["1.10.0+bbbbbbb", "1.5.3", "1.4.0"]);
-        expect(runs().querySelector("#compare-from").value).toBe("1.5.3");
-        expect(texts("#compare-about dd")[0]).toBe("Used by 3 jobs.");
+        expect(texts("[data-part='from'] option")).toEqual(["1.10.0+bbbbbbb", "1.5.3", "1.4.0"]);
+        expect(runs().querySelector("[data-part='from']").value).toBe("1.5.3");
+        expect(texts("[data-part='about'] dd")[0]).toBe("Used by 3 jobs.");
         expect(texts(".compare-summary strong")).toEqual(["2 commits, 2 files changed"]);
         expect(resultRows()).toEqual([
             ["1234567", "Fix <it>"],
@@ -516,7 +577,7 @@ describe("the Compare tab", () => {
         );
         await openPage("?view=params&tab=compare");
         expect(texts(".compare-note")[0]).toContain("lupin-3.json (HTTP 503)");
-        expect(runs().querySelector("#compare-download").disabled).toBe(true);
+        expect(runs().querySelector("[data-part='download']").disabled).toBe(true);
         await openPage("?view=params&tab=compare&what=pipeline");
         expect(texts(".compare-note")[0]).toContain("Could not load the pipeline versions.");
     });
