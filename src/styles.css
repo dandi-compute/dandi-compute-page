@@ -57,10 +57,10 @@
     box-sizing: border-box;
 }
 
-/* Pages with and without a scrollbar are laid out alike, so that nothing moves
-   sideways between them. */
-html {
-    scrollbar-gutter: stable;
+/* The tabs of this page switch in place. Some are short enough to need no
+   scrollbar, and without one everything would move sideways. */
+html:has(.params-panel) {
+    overflow-y: scroll;
 }
 
 body {
@@ -229,11 +229,13 @@ h1 {
     font-size: 0.95em;
     margin: 0 0 28px;
 }
-.page-subtitle a {
+.page-subtitle a,
+.params-intro a {
     color: var(--color-accent);
     text-decoration: none;
 }
-.page-subtitle a:hover {
+.page-subtitle a:hover,
+.params-intro a:hover {
     text-decoration: underline;
 }
 
@@ -3280,6 +3282,14 @@ a.prov-hash-link:hover {
     color: var(--color-text-secondary);
     text-align: center;
 }
+.params-defaults-warning {
+    margin: 0 0 20px;
+    padding: 10px 14px;
+    border: 1px solid var(--color-failed);
+    border-radius: var(--radius);
+    color: var(--color-failed);
+    background: var(--color-failed-bg);
+}
 
 /* ─── Params page: the Compare tab ──────────────────────────── */
 .compare-card {
@@ -3612,7 +3622,7 @@ a.prov-hash-link:hover {
 }
 
 /* ─── Params editor ─────────────────────────────────────────── */
-@media (max-width: 870px) {
+@media (max-width: 885px) {
     .site-welcome-link,
     .site-dashboard-link,
     .site-tests-link {

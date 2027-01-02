@@ -44,6 +44,7 @@
 
 - Made switching between the tabs of the Parameters page instant. Each switch used to load the whole page again, which flashed. ([#259](https://github.com/dandi-compute/dandi-compute-page/pull/259))
 - Fixed the Curation page's script, which failed when a curation was started, since the curation it passed to the GUI named no labels. ([#259](https://github.com/dandi-compute/dandi-compute-page/pull/259))
+- Fixed the Curation page's export script, which lacked a package and failed for curations that only label units. ([#259](https://github.com/dandi-compute/dandi-compute-page/pull/259))
 - Fixed log links that copied or named another log after Back and Forward, and ones that called a job archived when the job list had failed to load. ([#255](https://github.com/dandi-compute/dandi-compute-page/pull/255))
 - Counted failed jobs without a recorded failed step as "other" from the first render, so a `failure:other` search no longer starts empty and fills up as traces load. ([#251](https://github.com/dandi-compute/dandi-compute-page/pull/251))
 - Fixed quality control plots and cards missing for jobs that keep them directly under `derivatives/`, where capsules now write them, instead of under `derivatives/visualization/`. ([#244](https://github.com/dandi-compute/dandi-compute-page/pull/244))

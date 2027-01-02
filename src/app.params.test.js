@@ -357,6 +357,57 @@ describe("switching tabs", () => {
         await vi.waitFor(() => expect(runs().querySelector(loaded)).not.toBeNull());
     });
 
+    it("asks for the registries again after they could not be loaded", async () => {
+        // They are kept for as long as the page is open, so only a fresh copy of it has none.
+        // That copy must not react to the events of the other tests.
+        const listening = vi.spyOn(document, "addEventListener").mockImplementation(() => {});
+        delete require.cache[require.resolve("./app")];
+        const fresh = require("./app");
+        listening.mockRestore();
+
+        const answer = fetch.getMockImplementation();
+        fetch.mockImplementation(async () => new Response(null, { status: 503 }));
+        window.history.replaceState(null, "", "/?view=params&tab=compare");
+        await fresh.loadParamsPage();
+        expect(texts(".compare-note")).toEqual([
+            "Could not load the parameter sets. The registry could not be loaded.",
+        ]);
+
+        fetch.mockImplementation(answer);
+        await fresh.showParamsView();
+        expect(texts(".compare-summary")).toHaveLength(1);
+    });
+
+    it.each([
+        ["?view=params&tab=compare&what=pipeline", `${PIPELINE_API}/compare/`, ".compare-note", ".compare-table"],
+        ["?view=params&tab=compare", `${CORE}/queue/`, "option[value='lupin-v1.5.3'][selected]", "optgroup"],
+        ["?view=params", `${AIND}/params/`, "table", "td:nth-child(3)"],
+    ])("builds %s again when a part of it was missing", async (search, failing, before, after) => {
+        const answer = fetch.getMockImplementation();
+        fetch.mockImplementation(async (url, ...rest) =>
+            String(url).startsWith(failing) ? new Response(null, { status: 403 }) : answer(url, ...rest)
+        );
+        await openFromScratch(search);
+        await vi.waitFor(() => expect(runs().querySelector(".params-panel").hasAttribute("data-failed")).toBe(true));
+        expect(runs().querySelector(before)).not.toBeNull();
+        expect(runs().querySelector(after)).toBeNull();
+
+        fetch.mockImplementation(answer);
+        click(`.page-tab[aria-current]`);
+        await vi.waitFor(() => expect(runs().querySelector(after)).not.toBeNull());
+        expect(runs().querySelector(".params-panel").hasAttribute("data-failed")).toBe(false);
+    });
+
+    it("says when the Register form does not start from the pipeline's defaults", async () => {
+        const answer = fetch.getMockImplementation();
+        fetch.mockImplementation(async (url) =>
+            String(url).endsWith("/default_params.json") ? new Response(null, { status: 503 }) : answer(url)
+        );
+        await openFromScratch("?view=params&tab=register");
+        await vi.waitFor(() => expect(runs().querySelector("#params-output")).not.toBeNull());
+        expect(texts("[role='alert']")[0]).toContain("default values could not be loaded");
+    });
+
     it("moves the focus to the tab when what had it is no longer shown", async () => {
         await openFromScratch("?view=params");
         runs().querySelector(".landing-conditions a").focus();
