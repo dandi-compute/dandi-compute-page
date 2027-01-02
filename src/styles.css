@@ -4064,7 +4064,39 @@ a.prov-hash-link:hover {
 }
 
 #params-in-use {
+    display: grid;
+    gap: 18px;
+}
+
+/* One framed group per pipeline, its name in a band above its table. */
+.params-pipeline {
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
     overflow-x: auto;
+}
+
+.params-pipeline-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 12px;
+    background: var(--color-bg);
+    border-bottom: 1px solid var(--color-border);
+    color: var(--color-text-secondary);
+    font-size: 0.9em;
+}
+
+.params-pipeline-header h3 {
+    margin: 0;
+    color: var(--color-text);
+    font-size: 1.12em;
+    font-weight: 600;
+}
+
+.params-pipeline .landing-note {
+    margin: 0;
+    padding: 10px 12px;
 }
 
 .landing-subheading {
@@ -4072,10 +4104,6 @@ a.prov-hash-link:hover {
     color: var(--color-text);
     font-size: 1em;
     font-weight: 600;
-}
-
-.landing-subheading:first-child {
-    margin-top: 0;
 }
 
 @media (min-width: 481px) {

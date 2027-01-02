@@ -175,24 +175,25 @@ describe("the Params page's tabs", () => {
 describe("the Overview tab", () => {
     it("explains the approach and lists each pipeline's sets in the queue's order", async () => {
         await openPage("?view=params");
-        expect(document.querySelector("h1").textContent).toBe("Pipeline Params");
+        expect(document.querySelector("h1").textContent).toBe("Pipeline Parameters");
         expect(document.querySelector(".page-subtitle").textContent).toBe("");
         expect(runs().textContent).toContain("small number of established parameter sets");
 
         const tables = [...runs().querySelectorAll("#params-in-use table")].map((table) => [
-            table.previousElementSibling.textContent,
+            ...[...table.previousElementSibling.children].map((part) => part.textContent),
             ...[...table.rows].map((row) => [...row.cells].map((cell) => cell.textContent)),
         ]);
         expect(tables).toEqual([
             [
                 "aind-ephys",
+                "2 sets",
                 ["Set", "Spike sorter", "Description"],
                 ["default", "Kilosort 4", "The current defaults."],
                 ["lupin", "Lupin", "The current Lupin set."],
             ],
-            ["lfp", ["Set", "Description"], ["default", "No description yet."]],
+            ["lfp", "1 set", ["Set", "Description"], ["default", "No description yet."]],
             // A pipeline whose files the page does not find is still listed.
-            ["new-kind", ["Set", "Description"], ["first", "No description yet."]],
+            ["new-kind", "1 set", ["Set", "Description"], ["first", "No description yet."]],
         ]);
         const links = [...runs().querySelectorAll("#params-in-use a")].map((link) => link.href.split("/").slice(-3));
         expect(links).toEqual([
@@ -213,9 +214,9 @@ describe("the Overview tab", () => {
             return answer(url);
         });
         await openPage("?view=params");
-        const sections = [...runs().querySelectorAll("#params-in-use .landing-subheading")].map((heading) => [
-            heading.textContent,
-            heading.nextElementSibling.textContent,
+        const sections = [...runs().querySelectorAll("#params-in-use .params-pipeline")].map((group) => [
+            group.querySelector("h3").textContent,
+            group.lastElementChild.textContent,
         ]);
         expect(sections).toEqual([
             ["aind-ephys", "Its sets could not be loaded."],

@@ -9180,7 +9180,7 @@ function initInlineHtmlFrames(root = document) {
 const PARAMS_TABS = {
     overview: {
         label: "Overview",
-        title: "Pipeline Params",
+        title: "Pipeline Parameters",
         subtitle: "",
     },
     register: {
@@ -9223,9 +9223,11 @@ function renderParamsInUse(pipelines) {
     if (pipelines === null) return `<p class="landing-note">The sets in use could not be loaded.</p>`;
     return pipelines
         .map(({ pipeline, sets }) => {
-            const heading = `<h3 class="landing-subheading">${e(pipelineDisplayName(pipeline))}</h3>`;
-            if (sets === null) return `${heading}<p class="landing-note">Its sets could not be loaded.</p>`;
-            if (sets.length === 0) return `${heading}<p class="landing-note">No sets in use yet.</p>`;
+            const count = sets?.length ? `<span>${sets.length} ${sets.length === 1 ? "set" : "sets"}</span>` : "";
+            const group = (content) =>
+                `<section class="params-pipeline"><header class="params-pipeline-header"><h3>${e(pipelineDisplayName(pipeline))}</h3>${count}</header>${content}</section>`;
+            if (sets === null) return group(`<p class="landing-note">Its sets could not be loaded.</p>`);
+            if (sets.length === 0) return group(`<p class="landing-note">No sets in use yet.</p>`);
             const hasSorters = sets.some((set) => set.sorter !== null);
             const rows = sets
                 .map((set) => {
@@ -9237,7 +9239,9 @@ function renderParamsInUse(pipelines) {
                     return `<tr><th scope="row">${name}</th>${sorter}<td>${description}</td></tr>`;
                 })
                 .join("");
-            return `${heading}<table class="landing-resources-table"><thead><tr><th scope="col">Set</th>${hasSorters ? '<th scope="col">Spike sorter</th>' : ""}<th scope="col">Description</th></tr></thead><tbody>${rows}</tbody></table>`;
+            return group(
+                `<table class="landing-resources-table"><thead><tr><th scope="col">Set</th>${hasSorters ? '<th scope="col">Spike sorter</th>' : ""}<th scope="col">Description</th></tr></thead><tbody>${rows}</tbody></table>`
+            );
         })
         .join("");
 }

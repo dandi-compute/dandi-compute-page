@@ -4,7 +4,7 @@
 
 ### 🚀 Enhancement
 
-- Renamed the Params tab to Parameters, and listed Common Issues before Archived Runs. ([#259](https://github.com/dandi-compute/dandi-compute-page/pull/259))
+- Renamed the Params tab to Parameters, listed Common Issues before Archived Runs, and gave each pipeline under "Sets in use" a framed group with a header. ([#259](https://github.com/dandi-compute/dandi-compute-page/pull/259))
 - Added a Work Directory section to the Status page. It shows how much space each folder of the cluster's work directory takes, measured once a day, with a link from each job's folder to the job. ([#258](https://github.com/dandi-compute/dandi-compute-page/pull/258))
 - Made the Welcome page introduce DANDI Compute as a whole and how it runs, with a section for each pipeline in place of only the AIND Ephys conditions. ([#257](https://github.com/dandi-compute/dandi-compute-page/pull/257))
 - Renamed the top bar to "DANDI", which now links to the archive, and "Compute", and the Dashboard's heading to "Pipeline Results". ([#257](https://github.com/dandi-compute/dandi-compute-page/pull/257))
