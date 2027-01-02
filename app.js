@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.23.0";
+const APP_VERSION = "1.24.0";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -3357,13 +3357,12 @@ async function newestMonitorBranch(kind, now = Date.now()) {
     return branch;
 }
 
-// The newest snapshot of `kind` ("monitor" for squeue, "disk"): from today's
-// day branch when there is one, else from the day branch {kind}/latest names,
-// else from the newest day branch GitHub lists. Null when none of them leads
-// to one.
-async function fetchLatestMonitorSnapshot(kind, now = new Date()) {
+// Where the newest snapshot of `kind` ("monitor" for squeue, "disk") is: on
+// today's day branch when there is one, else on the day branch {kind}/latest
+// names, else on the newest day branch GitHub lists. Null when none of them
+// leads to one.
+async function findLatestMonitorRecord(kind, now = new Date()) {
     const tried = new Set();
-    let found = null;
     // Today's branch is known outright, so its lookup starts without waiting.
     const candidates = [
         monitorDayBranch(now, kind),
@@ -3376,14 +3375,18 @@ async function fetchLatestMonitorSnapshot(kind, now = new Date()) {
         tried.add(branch);
         const recordName = (await fetchGlobalLogsText(branch, `${kind}/LATEST`))?.trim();
         if (recordName && MONITOR_RECORD_PATTERN.test(recordName)) {
-            found = { branch, recordName };
-            break;
+            return { branch, recordName, directory: `${kind}/${recordName}` };
         }
     }
-    if (!found) return null;
+    return null;
+}
 
-    const { branch, recordName } = found;
-    const directory = `${kind}/${recordName}`;
+// That snapshot's output, with the tables recorded beside it.
+async function fetchLatestMonitorSnapshot(kind, now = new Date()) {
+    const record = await findLatestMonitorRecord(kind, now);
+    if (!record) return null;
+
+    const { branch, recordName, directory } = record;
     const extraNames = MONITOR_EXTRA_FILES[kind] ?? [];
     const [stdout, stderr, exitStatus, ...extras] = await Promise.all([
         fetchGlobalLogsText(branch, `${directory}/stdout`),
@@ -4930,6 +4933,7 @@ function stopMonitors() {
     queueHistory.stop();
     evictionsView.stop();
     jobCoverageView.stop();
+    workUsageView.stop();
     checksumCoverageView.stop();
     _newestMonitorBranch.clear();
 }
@@ -5997,6 +6001,85 @@ function createChecksumCoverageView() {
 const checksumCoverageView = createChecksumCoverageView();
 const initChecksumCoverage = (options) => checksumCoverageView.init(options);
 
+/* ─── Status page sections that load their own data ─────────── */
+// What a redraw looks the focused control up by, since it replaces every element.
+const focusKey = (control) =>
+    control.getAttribute("href") ?? `${control.tagName} ${control.closest("details")?.dataset.key}`;
+
+// A section drawn by `render(state)` and kept current by polling while the tab
+// is visible. `load(last)` resolves to the next state, given the one shown (or
+// undefined at first), and never rejects. A redraw keeps which <details> are
+// open, by their data-key, how far their lists are scrolled, and the focus.
+function createStatusSection({ id, label, intervalMs, load, render }) {
+    let state = undefined;
+    let element = null;
+    let timer = null;
+    let loading = null; // the load in flight, so loads never overlap
+
+    function draw() {
+        if (!element) return;
+        const focused = element.contains(document.activeElement) ? focusKey(document.activeElement) : null;
+        const opened = new Map(
+            [...element.querySelectorAll("details[open]")].map((details) => [
+                details.dataset.key,
+                details.querySelector("[role='region']").scrollTop,
+            ])
+        );
+        element.innerHTML = render(state);
+        for (const details of element.querySelectorAll("details")) {
+            if (!opened.has(details.dataset.key)) continue;
+            details.open = true;
+            details.querySelector("[role='region']").scrollTop = opened.get(details.dataset.key);
+        }
+        if (focused === null) return;
+        const controls = [...element.querySelectorAll("a, summary, [tabindex]")];
+        controls.find((control) => focusKey(control) === focused)?.focus({ preventScroll: true });
+    }
+
+    function refresh() {
+        if (loading) return loading;
+        const current = load(state).then((loaded) => {
+            if (loading !== current) return; // stopped meanwhile
+            loading = null;
+            state = loaded;
+            draw();
+        });
+        loading = current;
+        return current;
+    }
+
+    // The timer skips a hidden tab, so the age shown is out of date when it returns.
+    function refreshIfVisible() {
+        if (document.visibilityState !== "hidden") refresh();
+    }
+
+    function init({ container }) {
+        if (!container) return Promise.resolve();
+        element = document.createElement("section");
+        element.id = id;
+        element.className = "squeue-monitor history-monitor";
+        element.setAttribute("aria-label", label);
+        container.replaceChildren(element);
+        draw();
+        if (timer === null) {
+            timer = setInterval(refreshIfVisible, intervalMs);
+            document.addEventListener("visibilitychange", refreshIfVisible);
+        }
+        return refresh();
+    }
+
+    function stop() {
+        if (timer !== null) clearInterval(timer);
+        timer = null;
+        document.removeEventListener("visibilitychange", refreshIfVisible);
+        loading = null;
+        element = null;
+        state = undefined;
+    }
+
+    return { init, stop };
+}
+
 /* ─── Job coverage (the Status page) ────────────────────────── */
 // How many of the assets that qualify for each pipeline it has processed, in
 // total and per Dandiset. jobs.tsv cannot tell, since it lists no asset without
@@ -6060,7 +6143,7 @@ function renderPipelineJobCoverage({ pipeline, data, error }, now) {
     const stale = !(age <= JOB_COVERAGE_STALE_AFTER_MS);
     const counted = Number.isNaN(age) ? "counted at an unknown time" : `counted ${formatSnapshotAge(age)}`;
     return `
-<details class="job-coverage-pipeline" data-pipeline="${e(pipeline)}">
+<details class="job-coverage-pipeline" data-key="${e(pipeline)}">
     <summary class="job-coverage-row">
         <strong>${e(name)}</strong>
         ${renderCoverageBar(percent, "done")}
@@ -6088,71 +6171,147 @@ function renderJobCoverage(pipelines, now = Date.now()) {
 <div class="history-screen">${body}</div>`;
 }
 
-function createJobCoverageView() {
-    let pipelines = undefined;
-    let element = null;
-    let timer = null;
-
-    function draw() {
-        if (!element) return;
-        const opened = new Map(
-            [...element.querySelectorAll("details[open]")].map((details) => [
-                details.dataset.pipeline,
-                details.querySelector(".job-coverage-scroll").scrollTop,
-            ])
-        );
-        element.innerHTML = renderJobCoverage(pipelines);
-        for (const details of element.querySelectorAll("details")) {
-            if (!opened.has(details.dataset.pipeline)) continue;
-            details.open = true;
-            details.querySelector(".job-coverage-scroll").scrollTop = opened.get(details.dataset.pipeline);
-        }
-    }
-
-    async function load() {
-        const loaded = await fetchJobCoverage();
-        // A failed refresh keeps the figures last loaded.
-        pipelines = loaded.map((state, i) => {
-            const last = pipelines?.[i];
-            if (state.data || !last?.data) return state;
-            return { ...last, error: state.error ?? `${state.pipeline}.json is missing.` };
-        });
-        draw();
-    }
-
-    // The timer skips a hidden tab, so the age shown is out of date when it returns.
-    function loadIfVisible() {
-        if (document.visibilityState !== "hidden") load();
-    }
-
-    function init({ container }) {
-        if (!container) return Promise.resolve();
-        element = document.createElement("section");
-        element.id = "job-coverage";
-        element.className = "squeue-monitor history-monitor";
-        element.setAttribute("aria-label", "Share of the qualifying assets each pipeline has processed");
-        container.replaceChildren(element);
-        draw();
-        if (timer === null) {
-            timer = setInterval(loadIfVisible, JOB_COVERAGE_POLL_INTERVAL_MS);
-            document.addEventListener("visibilitychange", loadIfVisible);
-        }
-        return load();
-    }
-
-    function stop() {
-        if (timer !== null) clearInterval(timer);
-        timer = null;
-        document.removeEventListener("visibilitychange", loadIfVisible);
-        element = null;
-        pipelines = undefined;
-    }
-
-    return { init, stop };
+// A failed refresh keeps the figures last loaded.
+async function loadJobCoverage(last) {
+    const loaded = await fetchJobCoverage();
+    return loaded.map((state, i) => {
+        const previous = last?.[i];
+        if (state.data || !previous?.data) return state;
+        return { ...previous, error: state.error ?? `${state.pipeline}.json is missing.` };
+    });
 }
 
-const jobCoverageView = createJobCoverageView();
+const jobCoverageView = createStatusSection({
+    id: "job-coverage",
+    label: "Share of the qualifying assets each pipeline has processed",
+    intervalMs: JOB_COVERAGE_POLL_INTERVAL_MS,
+    load: loadJobCoverage,
+    render: renderJobCoverage,
+});
 const initJobCoverage = (options) => jobCoverageView.init(options);
+
+/* ─── Work directory sizes (the Status page) ────────────────── */
+// The size of each folder of the cluster's shared work directory. Most are the
+// Nextflow work directories of job capsules, named for the job. The runner
+// measures them once a day, and every disk snapshot repeats the newest table.
+const WORK_USAGE_FILE = "work-usage.tsv";
+const WORK_USAGE_COLUMNS = ["folder", "bytes", "measured_at"];
+const WORK_USAGE_DOCS_URL = "https://github.com/dandi-compute/dandi-compute-runner/blob/main/launcher/work_usage.sh";
+const WORK_USAGE_POLL_INTERVAL_MS = 15 * 60 * 1000;
+// A day between measurements, up to 6 hours to make one, and 6 to spare.
+const WORK_USAGE_STALE_AFTER_MS = 36 * 60 * 60 * 1000;
+
+// The table's folders, largest first as the runner sorts them, and when they
+// were measured. Null when it is not such a table. The runner writes names as
+// they are, so this does not read quotes the way parseTsvRecords does. A name
+// with a line break leaves its rest in a row without a folder, which is skipped.
+function parseWorkUsage(text) {
+    const [header, ...lines] = text.split("\n");
+    if (header !== WORK_USAGE_COLUMNS.join("\t")) return null;
+    const rows = lines.map((line) => line.split("\t")).filter(([folder]) => folder !== "");
+    const folders = rows.map(([folder, bytes]) => ({ folder, bytes: bytes ? Number(bytes) : NaN }));
+    if (!folders.every(({ bytes }) => Number.isFinite(bytes))) return null;
+    return { folders, measuredAt: rows[0]?.[2] ?? null };
+}
+
+// `data` is null without an error when the newest snapshot has no table yet.
+async function fetchWorkUsage(now = new Date()) {
+    try {
+        const record = await findLatestMonitorRecord(DISK_KIND, now);
+        if (!record) return { data: null, error: null };
+        const path = `${record.directory}/${WORK_USAGE_FILE}`;
+        const text = await fetchGlobalLogsText(record.branch, path);
+        if (text === null) return { data: null, error: null };
+        const data = parseWorkUsage(text);
+        if (!data) throw new Error("unreadable");
+        return { data: { ...data, sourceUrl: `${GLOBAL_LOGS_REPO_URL}/blob/${record.branch}/${path}` }, error: null };
+    } catch (err) {
+        return { data: null, error: `Could not load ${WORK_USAGE_FILE}: ${err.message || err}` };
+    }
+}
+
+const isJobFolder = ({ folder }) => folder.startsWith("job-");
+
+// The size of `folders` together, and how many there are, e.g. "340 folders".
+function totalFolders(folders, noun) {
+    const bytes = folders.reduce((total, folder) => total + folder.bytes, 0);
+    const count = `${folders.length.toLocaleString("en-US")} ${noun}${folders.length === 1 ? "" : "s"}`;
+    return { size: formatDfSize(bytes), count };
+}
+
+function renderWorkUsageFolders({ folders, measuredAt }, now) {
+    if (folders.length === 0) return `<p class="eviction-empty">The work directory has no folders.</p>`;
+    const age = now - Date.parse(measuredAt);
+    const stale = !(age <= WORK_USAGE_STALE_AFTER_MS);
+    const measured = Number.isNaN(age) ? "measured at an unknown time" : `measured ${formatSnapshotAge(age)}`;
+    const all = totalFolders(folders, "folder");
+    const jobs = totalFolders(folders.filter(isJobFolder), "job folder");
+    const largest = Math.max(...folders.map(({ bytes }) => bytes));
+    const rows = folders
+        .map((entry) => {
+            const { folder, bytes } = entry;
+            const href = `?${new URLSearchParams({ view: "dashboard", job: folder })}`;
+            const name = isJobFolder(entry) ? `<a class="squeue-source" href="${e(href)}">${e(folder)}</a>` : e(folder);
+            const width = largest > 0 ? (100 * bytes) / largest : 0;
+            return `<tr><td>${name}</td><td class="squeue-num" title="${e(bytes.toLocaleString("en-US"))} bytes">${e(formatDfSize(bytes))}</td><td class="work-usage-bar" aria-hidden="true"><span class="coverage-bar"><span class="coverage-bar-fill" style="width: ${width}%"></span></span></td></tr>`;
+        })
+        .join("");
+    return `
+<details data-key="folders">
+<summary class="work-usage-summary">
+    <strong>${e(all.size)} in ${e(all.count)}</strong>
+    <span>${e(jobs.size)} of it in ${e(jobs.count)}</span>
+    <span class="${stale ? "work-usage-stale" : "squeue-head"}" title="${e(measuredAt ?? "")}">${stale ? "⚠️ " : ""}${e(measured)}</span>
+</summary>
+<p class="work-usage-note">A job's folder stays after the job has ended, until the cleanup at the turn of the month.</p>
+<div class="work-usage-scroll" tabindex="0" role="region" aria-label="Folders of the work directory"><table class="squeue-table"><thead><tr><th scope="col">Folder</th><th scope="col" class="squeue-num">Size</th><th class="work-usage-bar" aria-hidden="true"></th></tr></thead><tbody>${rows}</tbody></table></div>
+</details>`;
+}
+
+// The Work Directory widget. `state` is what fetchWorkUsage returned, or
+// undefined while loading.
+function renderWorkUsage(state, now = Date.now()) {
+    let status = "";
+    let body = "";
+    if (state === undefined) {
+        status = renderSqueueStatus("connecting", "loading");
+    } else if (state.data) {
+        body = renderWorkUsageFolders(state.data, now);
+        if (state.error) status = `<span class="squeue-refresh-failed" title="${e(state.error)}">refresh failed</span>`;
+    } else if (state.error) {
+        status = renderSqueueStatus("error", "unavailable");
+        body = `<p class="work-usage-error squeue-stderr">${e(state.error)}</p>`;
+    } else {
+        body = `<p class="eviction-empty">The newest disk snapshot has no folder sizes yet.</p>`;
+    }
+    const source = state?.data
+        ? `<a class="squeue-source" href="${e(state.data.sourceUrl)}" target="_blank" rel="noopener">${WORK_USAGE_FILE} ↗</a>`
+        : "";
+    return `
+<div class="squeue-bar">
+    <span class="squeue-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+    <a class="squeue-source" href="${e(WORK_USAGE_DOCS_URL)}" target="_blank" rel="noopener">about ↗</a>
+    <span class="squeue-bar-spacer"></span>
+    ${status}${source}
+</div>
+<div class="history-screen">${body}</div>`;
+}
+
+// A failed refresh keeps the sizes last loaded.
+async function loadWorkUsage(last) {
+    const loaded = await fetchWorkUsage();
+    if (loaded.data || !last?.data) return loaded;
+    return { ...last, error: loaded.error ?? `The newest disk snapshot has no ${WORK_USAGE_FILE}.` };
+}
+
+const workUsageView = createStatusSection({
+    id: "work-usage",
+    label: "Size of each folder of the cluster's work directory",
+    intervalMs: WORK_USAGE_POLL_INTERVAL_MS,
+    load: loadWorkUsage,
+    render: renderWorkUsage,
+});
+const initWorkUsage = (options) => workUsageView.init(options);
 
 /* ─── Status page ───────────────────────────────────────────── */
 function renderStatusPage() {
@@ -6174,6 +6333,10 @@ function renderStatusPage() {
     <section class="status-section" aria-labelledby="status-disk-heading">
         <h2 class="status-heading" id="status-disk-heading">Disk Usage</h2>
         <div id="status-disk"></div>
+    </section>
+    <section class="status-section" aria-labelledby="status-work-heading">
+        <h2 class="status-heading" id="status-work-heading">Work Directory</h2>
+        <div id="status-work"></div>
     </section>
     <section class="status-section" aria-labelledby="status-checksums-heading">
         <h2 class="status-heading" id="status-checksums-heading">Checksum Coverage</h2>
@@ -11393,7 +11556,7 @@ async function init() {
     if (_viewMode === "status") {
         setPageCopy(
             "Cluster Status",
-            `The SLURM queue, job coverage, disk usage, checksum coverage and blob evictions on MIT Engaging, from the snapshots the runner records to <a href="${GLOBAL_LOGS_REPO_URL}" target="_blank" rel="noopener">dandi-compute-global-logs</a>.`
+            `The SLURM queue, job coverage, disk usage, work directory, checksum coverage and blob evictions on MIT Engaging, from the snapshots the runner records to <a href="${GLOBAL_LOGS_REPO_URL}" target="_blank" rel="noopener">dandi-compute-global-logs</a>.`
         );
         // Nothing else to load: the monitors are the page.
         document.getElementById("runs").innerHTML = renderStatusPage();
@@ -11403,6 +11566,7 @@ async function init() {
         initQueueHistory({ container: document.getElementById("status-history") });
         initJobCoverage({ container: document.getElementById("status-coverage") });
         initDiskMonitor({ container: document.getElementById("status-disk") });
+        initWorkUsage({ container: document.getElementById("status-work") });
         initChecksumCoverage({ container: document.getElementById("status-checksums") });
         initEvictions({ container: document.getElementById("status-evictions") });
         return;
@@ -11450,6 +11614,9 @@ if (typeof module !== "undefined" && module.exports) {
         fetchJobCoverage,
         initJobCoverage,
         renderJobCoverage,
+        fetchWorkUsage,
+        initWorkUsage,
+        renderWorkUsage,
         fetchChecksumCoverage,
         initChecksumCoverage,
         renderChecksumCoverage,
