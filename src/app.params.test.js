@@ -161,6 +161,7 @@ describe("the Overview tab", () => {
     it("explains the approach and lists the sets in use in the queue's order", async () => {
         await openPage("?view=params");
         expect(document.querySelector("h1").textContent).toBe("Pipeline Params");
+        expect(document.querySelector(".page-subtitle").textContent).toBe("");
         expect(runs().textContent).toContain("small number of established parameter sets");
         const rows = [...runs().querySelectorAll("#params-in-use tbody tr")].map((tr) =>
             [...tr.cells].map((cell) => cell.textContent)
