@@ -6223,6 +6223,7 @@ describe("work directory sizes", () => {
     it.each([
         ["a snapshot without the table", 404, null],
         ["a server error", 500, "HTTP 500"],
+        ["an empty file", "", "unreadable"],
         ["another table", "name\tsize\na\t1", "unreadable"],
         ["a row without a size", "folder\tbytes\tmeasured_at\na\t\t2027-01-03T07:40:03Z", "unreadable"],
     ])("loads nothing from %s", async (_, table, problem) => {
@@ -6232,23 +6233,70 @@ describe("work directory sizes", () => {
         expect(error).toEqual(problem && expect.stringContaining(problem));
     });
 
-    it.each([500, 404])("keeps the sizes and the place in the list when a refresh gets HTTP %d", async (status) => {
+    it("takes folder names as they are, and skips the rest of one with a line break", async () => {
+        const names = ['"open', '"quoted"', "two", "a b\\c"];
+        const at = "2027-01-03T07:40:03Z";
+        const lines = [`${names[0]}\t4`, `${names[1]}\t3`, `${names[2]}\t2`, "\tlines", `${names[3]}\t1`];
+        global.fetch = snapshotWith(
+            ["folder\tbytes\tmeasured_at", ...lines.map((line) => `${line}\t${at}`), ""].join("\n")
+        );
+        const { data } = await fetchWorkUsage(new Date(NOW));
+        expect(data.folders).toEqual(names.map((folder, i) => ({ folder, bytes: 4 - i })));
+    });
+
+    const openView = async () => {
         vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
         document.body.innerHTML = `<div id="status-work"></div>`;
         global.fetch = snapshotWith(TABLE);
         await initWorkUsage({ container: document.getElementById("status-work") });
         const view = document.getElementById("work-usage");
+        view.querySelector("details").open = true;
+        return view;
+    };
+    const comeBack = () => document.dispatchEvent(new Event("visibilitychange"));
+
+    it("waits for a hidden tab to be shown again", async () => {
+        await openView();
+        const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+        global.fetch = snapshotWith(TABLE);
+        await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+        expect(global.fetch).not.toHaveBeenCalled();
+
+        visibility.mockReturnValue("visible");
+        comeBack();
+        expect(global.fetch).toHaveBeenCalled();
+    });
+
+    it("makes one load at a time", async () => {
+        await openView();
+        global.fetch = vi.fn(() => new Promise(() => {}));
+        comeBack();
+        comeBack();
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the focus on the folder it was on", async () => {
+        const view = await openView();
+        const link = view.querySelector("a[href$='job-261224015787']");
+        link.focus();
+        comeBack();
+        await vi.waitFor(() => expect(link.isConnected).toBe(false));
+        expect(document.activeElement.textContent).toBe("job-261224015787");
+    });
+
+    it.each([500, 404])("keeps the sizes and the place in the list when a refresh gets HTTP %d", async (status) => {
+        const view = await openView();
         view.querySelector(".work-usage-scroll").scrollTop = 30;
 
         global.fetch = snapshotWith(status);
         await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
         expect(view.querySelectorAll("tbody tr")).toHaveLength(3);
+        expect(view.querySelector("details").open).toBe(true);
         expect(view.querySelector(".work-usage-scroll").scrollTop).toBe(30);
         expect(view.querySelector(".squeue-refresh-failed").title).toContain("work-usage.tsv");
 
-        // Coming back to the tab refreshes too.
         global.fetch = snapshotWith(TABLE);
-        document.dispatchEvent(new Event("visibilitychange"));
+        comeBack();
         await vi.waitFor(() => expect(view.querySelector(".squeue-refresh-failed")).toBeNull());
     });
 });
@@ -6351,13 +6399,13 @@ describe("job coverage", () => {
         expect(global.fetch.mock.calls.map(([url]) => url)).toEqual([`${base}/aind%2Bephys.json`, `${base}/lfp.json`]);
 
         const view = document.getElementById("job-coverage");
-        view.querySelector("details[data-pipeline='lfp']").open = true;
-        view.querySelector("details[data-pipeline='lfp'] .job-coverage-scroll").scrollTop = 30;
+        view.querySelector("details[data-key='lfp']").open = true;
+        view.querySelector("details[data-key='lfp'] .job-coverage-scroll").scrollTop = 30;
         global.fetch = vi.fn(async (url) => (url.includes("lfp") ? reply({}, 500) : reply(coverage("aind+ephys"))));
         sessionStorage.clear();
         await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
         const state = [...view.querySelectorAll("details")].map((details) => [
-            details.dataset.pipeline,
+            details.dataset.key,
             details.open,
             details.querySelectorAll("tbody tr").length,
             details.querySelector(".job-coverage-scroll").scrollTop,
