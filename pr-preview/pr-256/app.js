@@ -9025,7 +9025,7 @@ const PARAMS_TABS = {
     overview: {
         label: "Overview",
         title: "Pipeline Params",
-        subtitle: `How DANDI Compute chooses the parameters it runs the <a href="${PIPELINE_REPO_URL}" target="_blank" rel="noopener">AIND Ephys Pipeline</a> with.`,
+        subtitle: "",
     },
     register: {
         label: "Register",
