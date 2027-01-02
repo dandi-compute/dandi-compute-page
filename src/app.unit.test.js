@@ -129,7 +129,6 @@ const {
     derivativesUrl,
     resolveSubject,
     treeUrl,
-    uniquePipelineEntries,
 } = require("./app");
 
 const QUEUE_STATE_CACHE_KEY = queueStateCacheKey();
@@ -3625,28 +3624,6 @@ describe("renderRegistryLink", () => {
         expect(renderRegistryLink("Params", '<script>alert("xss")</script>', [], "params")).toBe(
             "Params:&nbsp;&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;"
         );
-    });
-});
-
-describe("uniquePipelineEntries", () => {
-    it("lists unique pipeline entries in sorted order", () => {
-        expect(
-            uniquePipelineEntries([
-                { pipelineName: "aind+ephys", pipelineVersion: "v1.1.0+def5678" },
-                { pipelineName: "aind+ephys", pipelineVersion: "v1.0.0+abc1234" },
-                { pipelineName: "aind+ephys", pipelineVersion: "v1.0.0+abc1234" },
-            ])
-        ).toEqual([
-            { key: "v1.0.0+abc1234", pipelineName: "aind+ephys", pipelineVersion: "v1.0.0+abc1234" },
-            { key: "v1.1.0+def5678", pipelineName: "aind+ephys", pipelineVersion: "v1.1.0+def5678" },
-        ]);
-    });
-
-    it("handles no entries and a single one", () => {
-        expect(uniquePipelineEntries([])).toEqual([]);
-        expect(uniquePipelineEntries([{ pipelineName: "aind+ephys", pipelineVersion: "v1.0.0+abc1234" }])).toEqual([
-            { key: "v1.0.0+abc1234", pipelineName: "aind+ephys", pipelineVersion: "v1.0.0+abc1234" },
-        ]);
     });
 });
 
