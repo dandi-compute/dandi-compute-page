@@ -9084,8 +9084,8 @@ function renderParamsOverview() {
         </p>
         <p>
             Instead, every asset is processed with the same small number of established parameter sets, as determined
-            from community recommendations. Using the same sets everywhere means that results can be compared from one
-            Dandiset to the next.
+            from community recommendations. This keeps the processing consistent, at the cost of values that may not be
+            the best for any one asset.
         </p>
         <ul class="landing-conditions">
             <li>
