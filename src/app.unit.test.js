@@ -4058,6 +4058,7 @@ const LOG_MODAL_HTML = `
                     <a id="log-modal-external" href="#" class="log-modal-btn-external" target="_blank" rel="noopener"
                         >↗ Open</a
                     >
+                    <button id="log-modal-share" hidden>🔗 Share link</button>
                     <button id="log-modal-close" class="log-modal-btn-close" aria-label="Close">✕</button>
                 </div>
             </div>

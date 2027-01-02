@@ -7,7 +7,9 @@ const {
     initHydrationPromotion,
     initInPageFilterNavigation,
     filterToSearchText,
+    initModal,
     loadQueueData,
+    openLinkedLog,
     parseFilter,
     parseQueueEntries,
     renderFilterBanner,
@@ -1034,6 +1036,112 @@ describe("progressive queue loading", () => {
             expect(section("qc-stage-pre").open).toBe(true);
             expect(section("qc-stage-pre").textContent).toContain("drift");
             expect(section("viz").children).toHaveLength(1);
+        });
+    });
+
+    describe("a link to one log file", () => {
+        const MODAL_HTML = `
+            <div id="log-modal" hidden>
+                <div class="log-modal-box">
+                    <span id="log-modal-title"></span>
+                    <a id="log-modal-external">↗ Open</a>
+                    <button id="log-modal-share" hidden></button>
+                    <button id="log-modal-close"></button>
+                    <div id="log-modal-body"></div>
+                </div>
+            </div>`;
+        const modal = () => document.getElementById("log-modal");
+        const share = () => document.getElementById("log-modal-share");
+        const LOG_REF = "job-000000000000/nextflow.log";
+        // initModal listens on the document, which outlives the modal of a test.
+        const listening = new AbortController();
+        afterAll(() => listening.abort());
+        const load = async (search) => {
+            document.body.insertAdjacentHTML("beforeend", MODAL_HTML);
+            const addEventListener = document.addEventListener.bind(document);
+            const spy = vi
+                .spyOn(document, "addEventListener")
+                .mockImplementation((type, listener) => addEventListener(type, listener, { signal: listening.signal }));
+            initModal();
+            spy.mockRestore();
+            initHydrationPromotion();
+            window.history.replaceState(null, "", `/${search}`);
+            const entry = makeEntry({ has_output: false });
+            const [{ path }] = parseQueueEntries([entry]);
+            const logId = newBlobId();
+            entry.output_paths = { [`${path}/logs/nextflow.log`]: logId };
+            seedQueueState([entry]);
+            installFetch(new Map([[blobUrlFor(logId), () => new Response("the log text", { status: 200 })]]));
+            await loadQueueData();
+            await hydrationIdle();
+        };
+
+        it("is the page's address while the log is open, and what Share link copies", async () => {
+            const writeText = vi.fn().mockResolvedValue();
+            vi.stubGlobal("navigator", { clipboard: { writeText } });
+            document.title = "the page";
+            await load("?view=dashboard&status=failed");
+            const listAddress = window.location.search;
+            openSection(document, "logs");
+            await hydrationIdle(); // opening a section redraws its card
+            const button = document.querySelector("#runs .log-link");
+            button.focus();
+            button.click();
+            await vi.waitFor(() => expect(modal().textContent).toContain("the log text"));
+
+            expect(window.location.search).toBe(`${listAddress}&log=${LOG_REF}`);
+            expect(document.title).toBe("Nextflow Log — job-000000000000");
+            expect(document.activeElement.id).toBe("log-modal-body");
+            expect(share().hidden).toBe(false);
+            expect(document.getElementById("log-modal-external").hidden).toBe(true);
+            share().click();
+            await vi.waitFor(() => expect(share().textContent).toBe("Link copied"));
+            expect(writeText).toHaveBeenCalledExactlyOnceWith(window.location.href);
+
+            document.getElementById("log-modal-close").click();
+            expect(window.location.search).toBe(listAddress);
+            expect(document.title).toBe("the page");
+            expect(document.activeElement).toBe(button);
+            vi.unstubAllGlobals();
+        });
+
+        it("opens the log over the same list", async () => {
+            await load(`?view=dashboard&log=${LOG_REF}`);
+            openLinkedLog(getRunsInScope());
+            await vi.waitFor(() => expect(modal().textContent).toContain("the log text"));
+
+            expect(modal().hidden).toBe(false);
+            expect(window.location.search).toContain(`&log=${LOG_REF}`);
+            expect(document.querySelectorAll("#runs .run-entry")).toHaveLength(1);
+        });
+
+        it.each([
+            ["has no such file", "job-000000000000/%3Cb%3Enope", "job-000000000000 has no log file named <b>nope.", 0],
+            ["is not on the page", "job-999999999999/nextflow.log", "job-999999999999 is not on this page.", 1],
+        ])("says so when the job %s", async (_label, logRef, expectedText, expectedLinks) => {
+            await load(`?view=dashboard&log=${logRef}`);
+            openLinkedLog(getRunsInScope());
+            expect(modal().textContent).toContain(expectedText);
+            const links = [...modal().querySelectorAll("#log-modal-body a")];
+            expect(links).toHaveLength(expectedLinks);
+            for (const link of links) {
+                const params = new URLSearchParams(link.getAttribute("href"));
+                expect([params.get("view"), params.get("log")]).toEqual(["archive", logRef]);
+            }
+        });
+
+        it("closes the log when Back leaves its address", async () => {
+            await load(`?view=dashboard&log=${LOG_REF}`);
+            openLinkedLog(getRunsInScope());
+            window.history.replaceState(null, "", "/?view=dashboard");
+            window.dispatchEvent(new PopStateEvent("popstate"));
+            expect(modal().hidden).toBe(true);
+        });
+
+        it("opens nothing for an address without one", async () => {
+            await load("?view=dashboard");
+            openLinkedLog(getRunsInScope());
+            expect(modal().hidden).toBe(true);
         });
     });
 
