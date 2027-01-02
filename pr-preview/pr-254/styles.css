@@ -1894,6 +1894,11 @@ details[open] > .run-section-title::before {
         border-color 0.15s,
         background 0.15s;
 }
+button.log-modal-btn-external {
+    background: none;
+    cursor: pointer;
+    font-family: inherit;
+}
 .log-modal-btn-external:hover {
     border-color: var(--color-accent);
     background: var(--color-accent-subtle);
@@ -1919,6 +1924,9 @@ details[open] > .run-section-title::before {
     background: var(--color-failed-bg);
 }
 
+.log-modal-body:focus {
+    outline: none;
+}
 .log-modal-body {
     flex: 1;
     overflow: auto;
@@ -1926,6 +1934,8 @@ details[open] > .run-section-title::before {
 }
 
 .log-modal-iframe {
+    /* HTML logs expect the browser's white page, in the dark theme too. */
+    background: #ffffff;
     width: 100%;
     height: 100%;
     border: none;
