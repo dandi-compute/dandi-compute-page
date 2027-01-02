@@ -4774,7 +4774,7 @@ describe("live squeue monitor", () => {
     it("hides the submitter on the dashboard across refreshes", async () => {
         vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
         vi.setSystemTime(NOW);
-        document.body.innerHTML = `<div class="page-content"><h1>AIND Ephys Pipeline Results</h1></div>`;
+        document.body.innerHTML = `<div class="page-content"><h1>Pipeline Results</h1></div>`;
         global.fetch = serveGlobalLogs({ "monitor/2026-11-05": snapshotFiles("14/20261105T144502-squeue") });
 
         await initSqueueMonitor({ hiddenJobNames: SQUEUE_INFRASTRUCTURE_JOB_NAMES });
@@ -5339,7 +5339,7 @@ describe("live squeue monitor", () => {
     it("mounts above the dashboard title, polls, and keeps the last snapshot when a refresh fails", async () => {
         vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
         vi.setSystemTime(NOW);
-        document.body.innerHTML = `<div class="page-content"><h1>AIND Ephys Pipeline Results</h1></div>`;
+        document.body.innerHTML = `<div class="page-content"><h1>Pipeline Results</h1></div>`;
         global.fetch = serveGlobalLogs({ "monitor/2026-11-05": snapshotFiles("14/20261105T144502-squeue") });
 
         const first = initSqueueMonitor();
