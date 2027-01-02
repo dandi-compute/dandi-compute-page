@@ -3601,10 +3601,6 @@ a.prov-hash-link:hover {
 
 /* ─── Params editor ─────────────────────────────────────────── */
 @media (max-width: 780px) {
-    .site-brand {
-        font-size: 0.92em;
-    }
-
     .site-welcome-link,
     .site-dashboard-link,
     .site-tests-link {
