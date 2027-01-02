@@ -9094,7 +9094,7 @@ function renderParamsOverview() {
             </li>
             <li>
                 <strong>Every job records the checksum of its file,</strong> so a result can be traced to its exact
-                values. Jobs up to release 1.3.2 are the exception, since their files were edited in September 2026.
+                values.
             </li>
             <li>
                 <strong>Earlier files stay registered.</strong> You can
