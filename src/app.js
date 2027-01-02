@@ -47,6 +47,7 @@ const QUALIFYING_AIND_README_URL =
 const PIPELINE_REPO_URL = "https://github.com/AllenNeuralDynamics/aind-ephys-pipeline";
 const PIPELINE_API_BASE = "https://api.github.com/repos/AllenNeuralDynamics/aind-ephys-pipeline";
 const CODE_REPO_URL = "https://github.com/dandi-compute/dandi-compute-core";
+const HELP_DESK_URL = "https://github.com/dandi/helpdesk/discussions";
 const AIND_EPHYS_PIPELINE_CODE_URL =
     "https://github.com/dandi-compute/dandi-compute-core/blob/main/src/dandi_compute_code/aind_ephys_pipeline";
 const PARAMS_SCHEMA_URL =
@@ -9809,6 +9810,13 @@ function renderLandingPage() {
                 </tr>
             </tbody>
         </table>
+    </section>
+
+    <section class="landing-card">
+        <p>
+            If you have any questions or requests, please start a discussion on our
+            <a href="${e(HELP_DESK_URL)}" target="_blank" rel="noopener">help desk</a>.
+        </p>
     </section>
 </div>`;
 }
