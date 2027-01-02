@@ -142,8 +142,15 @@ describe("the Params page's tabs", () => {
 
     it("has one entry in the top bar, and a link to each tab", async () => {
         const topBar = [...document.querySelectorAll(".site-view-toggle-link")].map((link) => link.textContent);
-        expect(topBar).toContain("Params");
-        expect(topBar).not.toContain("Comparisons");
+        expect(topBar).toEqual([
+            "Welcome",
+            "Dashboard",
+            "Parameters",
+            "Curation",
+            "Common Issues",
+            "Archived Runs",
+            "Status",
+        ]);
 
         await openPage("?view=params");
         const tabs = [...runs().querySelectorAll(".page-tab")];

@@ -2079,6 +2079,7 @@ describe("curation page", () => {
         expect(script).toContain('CURATION_FILE = Path(f"job-26070830b5ff_{RECORDING}_curation.json")');
         expect(script).toContain("load_sorting_analyzer(ANALYZERS[RECORDING], load_extensions=False)");
         expect(script).toContain("curation_callback=save_curation");
+        expect(script).not.toContain("curation_dict");
     });
 
     it("omits the recording hint for single-recording jobs and falls back to the capsule name for the job", () => {
