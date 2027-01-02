@@ -1980,6 +1980,9 @@ button.log-modal-btn-external {
     color: var(--color-failed);
     text-align: center;
 }
+.log-modal-error a {
+    color: var(--color-text);
+}
 
 /* ─── Inline report frames (Execution Report, Execution Timeline) ── */
 .inline-reports {
