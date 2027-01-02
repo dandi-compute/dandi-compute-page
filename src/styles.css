@@ -57,6 +57,12 @@
     box-sizing: border-box;
 }
 
+/* Pages with and without a scrollbar are laid out alike, so that nothing moves
+   sideways between them. */
+html {
+    scrollbar-gutter: stable;
+}
+
 body {
     font-family: var(--font-main);
     color: var(--color-text);
@@ -3361,7 +3367,7 @@ a.prov-hash-link:hover {
     color: var(--color-text-secondary);
     font-size: 0.9em;
 }
-#compare-result[aria-busy="true"] {
+.compare-card [data-part="result"][aria-busy="true"] {
     min-height: 6em;
     opacity: 0.5;
 }
@@ -3606,7 +3612,7 @@ a.prov-hash-link:hover {
 }
 
 /* ─── Params editor ─────────────────────────────────────────── */
-@media (max-width: 780px) {
+@media (max-width: 870px) {
     .site-welcome-link,
     .site-dashboard-link,
     .site-tests-link {
@@ -4078,6 +4084,10 @@ a.prov-hash-link:hover {
 .params-pipeline {
     border: 1px solid var(--color-border);
     border-radius: var(--radius);
+    overflow: hidden;
+}
+
+.params-pipeline-table {
     overflow-x: auto;
 }
 
