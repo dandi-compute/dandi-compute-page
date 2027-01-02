@@ -379,6 +379,7 @@ describe("app unit behavior", () => {
                 "?view=curation",
                 "https://github.com/dandi-cache/qualifying-lfp-content-ids#readme",
                 "https://github.com/dandi-cache/qualifying-aind-content-ids#aind-ephys-qualification-conditions",
+                "https://github.com/dandi/helpdesk/discussions",
             ])
         );
     });
