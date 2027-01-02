@@ -195,6 +195,28 @@ describe("the Overview tab", () => {
         ]);
     });
 
+    it("tells a pipeline that failed to load from one without sets", async () => {
+        const answer = fetch.getMockImplementation();
+        fetch.mockImplementation(async (url) => {
+            if (String(url) === `${CORE}/queue/pipeline_configs.json`) {
+                const pipelines = { "aind+ephys": { params: ["default"] }, lfp: { params: ["default"] }, idle: {} };
+                return new Response(JSON.stringify({ pipelines }), { status: 200 });
+            }
+            if (String(url).includes("/aind_ephys_pipeline/registries/")) return new Response(null, { status: 503 });
+            return answer(url);
+        });
+        await openPage("?view=params");
+        const sections = [...runs().querySelectorAll("#params-in-use .params-pipeline")].map((heading) => [
+            heading.textContent,
+            heading.nextElementSibling.textContent,
+        ]);
+        expect(sections).toEqual([
+            ["aind-ephys", "Its sets could not be loaded."],
+            ["lfp", "SetDescriptiondefaultNo description yet."],
+            ["idle", "No sets in use yet."],
+        ]);
+    });
+
     it("keeps the explanation when the sets cannot be loaded", async () => {
         fetch.mockImplementation(async () => new Response(null, { status: 500 }));
         await openPage("?view=params");

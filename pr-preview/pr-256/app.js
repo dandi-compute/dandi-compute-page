@@ -1933,7 +1933,9 @@ function normalizeRegistryEntries(registryEntries) {
 async function fetchRegistryEntries(path, kindLabel) {
     const response = await cachedFetch(codeRepoRawUrl(path));
     if (!response.ok) {
-        throw new Error(`Failed to load ${kindLabel} registry (HTTP ${response.status}).`);
+        const error = new Error(`Failed to load ${kindLabel} registry (HTTP ${response.status}).`);
+        error.status = response.status;
+        throw error;
     }
     const entries = normalizeRegistryEntries(await response.json());
     if (entries.length === 0) {
@@ -9067,6 +9069,9 @@ function renderParamsInUse(pipelines) {
     if (pipelines === null) return `<p class="landing-note">The sets in use could not be loaded.</p>`;
     return pipelines
         .map(({ pipeline, sets }) => {
+            const heading = `<h3 class="params-pipeline">${e(pipelineDisplayName(pipeline))}</h3>`;
+            if (sets === null) return `${heading}<p class="landing-note">Its sets could not be loaded.</p>`;
+            if (sets.length === 0) return `${heading}<p class="landing-note">No sets in use yet.</p>`;
             const hasSorters = sets.some((set) => set.sorter !== null);
             const rows = sets
                 .map((set) => {
@@ -9078,7 +9083,7 @@ function renderParamsInUse(pipelines) {
                     return `<tr><th scope="row">${name}</th>${sorter}<td>${description}</td></tr>`;
                 })
                 .join("");
-            return `<h3 class="params-pipeline">${e(pipelineDisplayName(pipeline))}</h3><table class="landing-resources-table"><thead><tr><th scope="col">Set</th>${hasSorters ? '<th scope="col">Spike sorter</th>' : ""}<th scope="col">Description</th></tr></thead><tbody>${rows}</tbody></table>`;
+            return `${heading}<table class="landing-resources-table"><thead><tr><th scope="col">Set</th>${hasSorters ? '<th scope="col">Spike sorter</th>' : ""}<th scope="col">Description</th></tr></thead><tbody>${rows}</tbody></table>`;
         })
         .join("");
 }
@@ -9129,6 +9134,7 @@ function renderParamsOverview() {
 // Every pipeline the queue runs, with its parameter sets in the queue's order.
 // Each pipeline keeps its files in a package named for it, as "lfp" in
 // lfp_pipeline/. A set whose file is not found there is listed by name only.
+// `sets` is null for a pipeline whose registry could not be loaded.
 async function loadParamsInUse() {
     const pipelines = Object.entries((await fetchQueueConfig())?.pipelines ?? {});
     if (pipelines.length === 0) return null;
@@ -9138,7 +9144,8 @@ async function loadParamsInUse() {
             const registry = await fetchRegistryEntries(
                 `${directory}/registries/registered_params.json`,
                 "params"
-            ).catch(() => []);
+            ).catch((error) => (error.status === 404 ? [] : null));
+            if (registry === null) return { pipeline, sets: null };
             const names = Array.isArray(config?.params) ? config.params : [];
             const sets = names.map(async (name) => {
                 const entry = registry.find(({ alias }) => alias === name);

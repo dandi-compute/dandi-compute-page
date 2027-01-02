@@ -4091,8 +4091,16 @@ a.prov-hash-link:hover {
     margin-top: 0;
 }
 
-#params-in-use thead th {
-    white-space: nowrap;
+@media (min-width: 481px) {
+    #params-in-use thead th {
+        white-space: nowrap;
+    }
+}
+
+@media (max-width: 480px) {
+    #params-in-use :is(th, td) {
+        padding-inline: 8px;
+    }
 }
 
 /* The same widths for every pipeline, so that the tables line up. */
