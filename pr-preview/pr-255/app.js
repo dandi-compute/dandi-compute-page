@@ -8667,9 +8667,11 @@ function initModal() {
     // Back and Forward can change which log the address names without leaving the page.
     window.addEventListener("popstate", () => {
         const logRef = new URLSearchParams(window.location.search).get("log");
-        if (logRef === _openLogRef) return;
-        if (!logRef) closeLogModal();
-        else if (_activeFilterKey !== null) openLinkedLog(_runsInScope);
+        if (!logRef) {
+            if (document.getElementById("log-modal")?.hidden === false) closeLogModal();
+        } else if (logRef !== _openLogRef && _activeFilterKey !== null) {
+            openLinkedLog(_runsInScope);
+        }
     });
     document.getElementById("log-modal").addEventListener("click", (evt) => {
         if (evt.target === document.getElementById("log-modal")) closeLogModal();
@@ -8784,15 +8786,19 @@ function openLinkedLog(runs) {
     // Failed jobs get moved to the archive, so a link can outlive its job's
     // place on this page.
     const archiveHref = `?${new URLSearchParams({ view: "archive", log: logRef })}`;
+    const coversArchive = _viewMode === "archive" || (_viewMode === "issues" && parseFilter().source !== "main");
     let problem = `${e(jobId)} is not on this page.`;
     if (!jobId || !fileName) {
         problem = "This link does not name a log file.";
     } else if (run) {
         problem = `${e(jobId)} has no log file named ${e(fileName)}.`;
-    } else if (_viewMode !== "archive" && _viewMode !== "issues") {
+    } else if (!coversArchive) {
         problem += ` It may have been archived, so <a href="${e(archiveHref)}">look for its log on the Archived Runs page</a>.`;
     }
-    if (_openLogRef) closeLogModal();
+    if (_openLogRef) {
+        closeLogModal();
+        setLogInAddress(logRef);
+    }
     openHtmlModal("Log not found", `<p class="log-modal-error">${problem}</p>`);
 }
 
@@ -8895,11 +8901,15 @@ function closeLogModal() {
     setModalShown(false);
     document.getElementById("log-modal-share").hidden = true;
     document.getElementById("log-modal-body").innerHTML = "";
-    // Redrawing the page behind a log replaces the button that opened it.
+    // Redrawing the page behind a log replaces the button that opened it. Another
+    // card's list of a common issue can have a button for the same log.
+    const cardKey = (element) => element?.closest("[data-run-key]")?.dataset.runKey;
     const opener = _focusBeforeModal?.isConnected
         ? _focusBeforeModal
-        : [...document.querySelectorAll("#runs .log-link")].find((button) => button.dataset.logRef === _openLogRef);
-    opener?.focus();
+        : [...document.querySelectorAll("#runs .log-link")].find(
+              (button) => button.dataset.logRef === _openLogRef && cardKey(button) === cardKey(_focusBeforeModal)
+          );
+    opener?.focus({ preventScroll: true });
     _focusBeforeModal = null;
     if (_pageTitle !== null) document.title = _pageTitle;
     _pageTitle = null;
@@ -10453,6 +10463,7 @@ async function loadQueueData() {
         // lists cover out-of-filter runs too), visible runs first.
         const visible = new Set(filteredRuns);
         startHydration([...filteredRuns, ...runsInScope.filter((run) => !visible.has(run))]);
+        openLinkedLog(runsInScope);
     } catch (err) {
         renderFilterBanner(parseFilter(), []);
         showError(err.message || "An unexpected error occurred.");
@@ -11369,8 +11380,6 @@ async function init() {
         return;
     }
     await loadQueueData();
-    // Without the jobs there is only the error to show, and the address keeps the log for a reload.
-    if (_activeFilterKey !== null) openLinkedLog(_runsInScope);
 }
 
 document.addEventListener("DOMContentLoaded", init);
@@ -11496,7 +11505,6 @@ if (typeof module !== "undefined" && module.exports) {
         initLayoutToggle,
         loadQueueData,
         openHtmlModal,
-        openLinkedLog,
         neurosiftBlobUrl,
         neurosiftDandisetUrl,
         neurosiftSessionUrl,

@@ -9,7 +9,6 @@ const {
     filterToSearchText,
     initModal,
     loadQueueData,
-    openLinkedLog,
     parseFilter,
     parseQueueEntries,
     renderFilterBanner,
@@ -1112,7 +1111,6 @@ describe("progressive queue loading", () => {
 
         it("opens the log over the same list", async () => {
             await load(`?view=dashboard&log=${LOG_REF}`);
-            openLinkedLog(getRunsInScope());
             await vi.waitFor(() => expect(modal().textContent).toContain("the log text"));
 
             expect(modal().hidden).toBe(false);
@@ -1128,7 +1126,6 @@ describe("progressive queue loading", () => {
             ["is not one", "<b>job/nextflow.log", "<b>job is not on this page.", 1],
         ])("says so when the job %s", async (_label, logRef, expectedText, expectedLinks) => {
             await load(`?view=dashboard&log=${logRef}`);
-            openLinkedLog(getRunsInScope());
             expect(modal().textContent).toContain(expectedText);
             const links = [...modal().querySelectorAll("#log-modal-body a")];
             expect(links).toHaveLength(expectedLinks);
@@ -1138,17 +1135,19 @@ describe("progressive queue loading", () => {
             }
         });
 
-        it("closes the log when Back leaves its address", async () => {
-            await load(`?view=dashboard&log=${LOG_REF}`);
-            openLinkedLog(getRunsInScope());
-            window.history.replaceState(null, "", "/?view=dashboard");
-            window.dispatchEvent(new PopStateEvent("popstate"));
-            expect(modal().hidden).toBe(true);
-        });
+        it.each([LOG_REF, "job-999999999999/nextflow.log"])(
+            "closes %s when Back leaves its address",
+            async (logRef) => {
+                await load(`?view=dashboard&log=${logRef}`);
+                expect(modal().hidden).toBe(false);
+                window.history.replaceState(null, "", "/?view=dashboard");
+                window.dispatchEvent(new PopStateEvent("popstate"));
+                expect(modal().hidden).toBe(true);
+            }
+        );
 
         it("follows the address when Forward returns to another log", async () => {
             await load(`?view=dashboard&log=${LOG_REF}`);
-            openLinkedLog(getRunsInScope());
             await vi.waitFor(() => expect(modal().textContent).toContain("the log text"));
             const goTo = (search) => {
                 window.history.replaceState(null, "", `/${search}`);
@@ -1157,6 +1156,7 @@ describe("progressive queue loading", () => {
             goTo("?view=dashboard&log=job-999999999999/nextflow.log");
             expect(modal().textContent).toContain("job-999999999999 is not on this page.");
             expect(share().hidden).toBe(true);
+            expect(window.location.search).toContain("&log=job-999999999999/nextflow.log");
 
             goTo(`?view=dashboard&log=${LOG_REF}`);
             await vi.waitFor(() => expect(modal().textContent).toContain("the log text"));
@@ -1175,16 +1175,32 @@ describe("progressive queue loading", () => {
             expect(modal().hasAttribute("inert")).toBe(false);
 
             rerenderRunsPreservingState();
+            const otherCard = `<div data-run-key="other"><button class="log-link" data-log-ref="${LOG_REF}"></button></div>`;
+            document.getElementById("runs").insertAdjacentHTML("afterbegin", otherCard);
             document.getElementById("log-modal-close").click();
             expect(button.isConnected).toBe(false);
             expect(document.getElementById("runs").hasAttribute("inert")).toBe(false);
             expect(document.activeElement.dataset.logRef).toBe(LOG_REF);
+            expect(document.activeElement.closest("[data-run-key]").dataset.runKey).not.toBe("other");
+        });
+
+        it("keeps the page behind an image inert too", async () => {
+            await load("?view=dashboard");
+            const runs = document.getElementById("runs");
+            runs.insertAdjacentHTML(
+                "beforeend",
+                `<a class="viz-link" href="#" data-viz-url="x.png" data-viz-label="x">x</a>`
+            );
+            runs.querySelector(".viz-link").click();
+            expect(modal().querySelector("img")).not.toBeNull();
+            expect(runs.hasAttribute("inert")).toBe(true);
+            document.getElementById("log-modal-close").click();
+            expect(runs.hasAttribute("inert")).toBe(false);
         });
 
         it("says when the link could not be copied", async () => {
             vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn().mockRejectedValue(new Error("refused")) } });
             await load(`?view=dashboard&log=${LOG_REF}`);
-            openLinkedLog(getRunsInScope());
             share().click();
             await vi.waitFor(() => expect(share().textContent).toBe("Copy failed"));
             vi.unstubAllGlobals();
@@ -1192,7 +1208,6 @@ describe("progressive queue loading", () => {
 
         it("opens nothing for an address without one", async () => {
             await load("?view=dashboard");
-            openLinkedLog(getRunsInScope());
             expect(modal().hidden).toBe(true);
         });
     });
