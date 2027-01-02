@@ -4,6 +4,7 @@
 
 ### 🚀 Enhancement
 
+- Made every open log shareable. Its address names the job and the file, and a "Share link" button, which replaces "Open" on logs, copies it. ([#253](https://github.com/dandi-compute/dandi-compute-page/pull/253))
 - Gave partial successes, which failed but kept their spike sorting output, their own label, count and `status:partial` search. ([#252](https://github.com/dandi-compute/dandi-compute-page/pull/252))
 - Sped up sorting, filtering and refreshing the job list by building a card's sections, and their report iframes, only when they are opened. ([#249](https://github.com/dandi-compute/dandi-compute-page/pull/249))
 - Added a "Hide queued" checkbox beside the dashboard's Refresh button. It is on by default and kept in the URL as `hideQueued`. ([#245](https://github.com/dandi-compute/dandi-compute-page/pull/245))
