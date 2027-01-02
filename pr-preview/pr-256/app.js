@@ -7508,17 +7508,6 @@ function renderRegistryLink(prefix, hash, registry, subdir) {
     return `${prefix}:&nbsp;<a class="src-link" href="${sourceUrl}" target="_blank" rel="noopener">${e(match.alias)}</a>`;
 }
 
-function uniquePipelineEntries(runs) {
-    return [...groupBy(runs, (run) => run.pipelineVersion).values()]
-        .map((versions) => versions[0])
-        .sort((a, b) => FILTER_VALUE_COLLATOR.compare(a.pipelineVersion, b.pipelineVersion))
-        .map((run) => ({
-            key: run.pipelineVersion,
-            pipelineName: run.pipelineName,
-            pipelineVersion: run.pipelineVersion,
-        }));
-}
-
 function pipelineCompareRef(version) {
     const versionText = String(version ?? "");
     const hashPart = pipelineCompareRefCandidates(versionText)[0];
@@ -7576,26 +7565,6 @@ async function resolvePipelineCompareRef(version) {
     return refs[0] ?? versionText;
 }
 
-async function buildPipelineCompareEntries(runs) {
-    const uniqueVersions = uniquePipelineEntries(runs);
-    const resolvedEntries = await Promise.all(
-        uniqueVersions.map(async (entry) => ({
-            ...entry,
-            compareRef: await resolvePipelineCompareRef(entry.pipelineVersion),
-        }))
-    );
-    return Array.from(groupBy(resolvedEntries, (entry) => entry.compareRef).values())
-        .map(
-            (entriesForRef) =>
-                [...entriesForRef].sort(
-                    (a, b) =>
-                        a.pipelineVersion.split("+").length - b.pipelineVersion.split("+").length ||
-                        FILTER_VALUE_COLLATOR.compare(a.pipelineVersion, b.pipelineVersion)
-                )[0]
-        )
-        .sort((a, b) => FILTER_VALUE_COLLATOR.compare(a.pipelineVersion, b.pipelineVersion));
-}
-
 async function fetchPipelineCompareSummary(baseRef, headRef) {
     if (!baseRef || !headRef || baseRef === headRef) {
         return { kind: "same-ref" };
@@ -7645,12 +7614,12 @@ async function fetchRegistryFile(path, subdir, kindLabel) {
 // From and To lists, one column of old → new values, and a badge and a count
 // for each kind of change. The address holds what is compared.
 const AIND_PIPELINE_NAME = "aind+ephys";
-const VERSION_COLLATOR = new Intl.Collator("en", { numeric: true });
 const COMPARE_CHANGE_MARKS = { added: "+", removed: "−", changed: "~", same: "" };
 
-// Each kind's `loadChoices` resolves to what its lists offer, newest first:
-// { id, names, label, inUse, description, sourceUrl }. `compare` resolves to
-// what `render` shows of two of them.
+// Each kind's `loadChoices` resolves to what its lists offer, those in use first
+// and then the newest: { id, names, label, inUse, description, sourceUrl } and
+// the file's `path` or the commit's `ref`, by which `compare` loads two of them
+// for `render`.
 const COMPARE_KINDS = {
     params: {
         label: "Parameter sets",
@@ -7681,6 +7650,7 @@ const pluralize = (count, noun) => `${count.toLocaleString("en-US")} ${noun}${co
 // The file is offered once, and its versioned name, which never moves on to
 // another file, goes in the address.
 function registryChoices(registry, { subdir, versionedName, inUse }) {
+    if (registry.length === 0) throw new Error("The registry could not be loaded.");
     const useOrder = (choice) => inUse.findIndex((name) => choice.names.includes(name));
     const choices = [...groupBy(registry, (entry) => entry.md5).values()].reverse().map((entries) => {
         const names = entries.map((entry) => entry.alias);
@@ -7720,22 +7690,34 @@ async function loadConfigChoices() {
 // versions are those of dandi-compute-core, which has no tags to compare.
 async function loadPipelineChoices() {
     const runs = parseQueueEntries(await fetchQueueState()).filter((run) => run.pipelineName === AIND_PIPELINE_NAME);
-    const label = (version) => version.replace(/^v(?=\d)/, "");
-    return (await buildPipelineCompareEntries(runs))
-        .map(({ pipelineVersion, compareRef }) => ({
-            id: label(pipelineVersion),
-            names: [label(pipelineVersion)],
-            label: label(pipelineVersion),
-            inUse: false,
-            description: `${pluralize(runs.filter((run) => label(run.pipelineVersion) === label(pipelineVersion)).length, "job")} in the queue use this version.`,
-            ref: compareRef,
-            sourceUrl: `${PIPELINE_REPO_URL}/tree/${encodeURIComponent(compareRef)}`,
+    const versions = await Promise.all(
+        [...groupBy(runs, (run) => run.pipelineVersion)].map(async ([version, members]) => ({
+            version,
+            jobs: members.length,
+            ref: await resolvePipelineCompareRef(version),
         }))
-        .sort((a, b) => VERSION_COLLATOR.compare(b.id, a.id));
+    );
+    // Jobs can record one commit in several ways, the shortest of which is shown.
+    return [...groupBy(versions, ({ ref }) => ref)]
+        .map(([ref, recorded]) => {
+            const names = recorded.map(({ version }) => version).sort((a, b) => a.length - b.length);
+            const id = names[0].replace(/^v(?=\d)/, "");
+            const jobs = recorded.reduce((sum, each) => sum + each.jobs, 0);
+            return {
+                id,
+                names: [id, ...names],
+                label: id,
+                inUse: false,
+                description: `Used by ${pluralize(jobs, "job")}.`,
+                ref,
+                sourceUrl: `${PIPELINE_REPO_URL}/tree/${encodeURIComponent(ref)}`,
+            };
+        })
+        .sort((a, b) => compareVersionsDescending(a.id, b.id));
 }
 
-// The two files' settings by their dotted path, in file order. A list is one
-// value, so that a changed item does not shift the ones after it.
+// A file's settings by their dotted path, in file order. A list is one value,
+// so that a changed item does not shift the ones after it.
 function flattenParams(value, path = []) {
     if (isPlainObject(value) && (Object.keys(value).length > 0 || path.length === 0)) {
         return Object.entries(value).flatMap(([key, child]) => flattenParams(child, [...path, key]));
@@ -7746,7 +7728,12 @@ function flattenParams(value, path = []) {
 function compareParams(from, to) {
     const before = new Map(flattenParams(from).map((leaf) => [leaf.path.join("."), leaf]));
     const after = new Map(flattenParams(to).map((leaf) => [leaf.path.join("."), leaf]));
-    return [...new Set([...after.keys(), ...before.keys()])].map((key) => {
+    // An object emptied or filled shows by its settings, not as a change of its own.
+    const isEmptied = (key) =>
+        [before, after].some((leaves) => isPlainObject(leaves.get(key)?.value)) &&
+        [...before.keys(), ...after.keys()].some((other) => other.startsWith(`${key}.`));
+    const keys = [...new Set([...after.keys(), ...before.keys()])].filter((key) => !isEmptied(key));
+    return keys.map((key) => {
         const { path } = after.get(key) ?? before.get(key);
         const [old, now] = [before.get(key)?.value, after.get(key)?.value];
         let change = "changed";
@@ -7872,17 +7859,14 @@ function renderConfigComparison(lines, { hideSame }) {
     );
     const shown = lines.map((line, index) => ({ line, index })).filter(({ index }) => !hideSame || near.has(index));
     if (shown.length === 0) return summary;
+    const gapRow = (skipped) =>
+        skipped > 0 ? `<tr class="compare-gap"><td colspan="4">${pluralize(skipped, "unchanged line")}</td></tr>` : "";
     const rows = shown
         .map(({ line, index }, position) => {
-            const skipped = index - (position > 0 ? shown[position - 1].index + 1 : 0);
-            const gap =
-                skipped > 0
-                    ? `<tr class="compare-gap"><td colspan="4">${pluralize(skipped, "unchanged line")}</td></tr>`
-                    : "";
-            return `${gap}<tr class="compare-line compare-${line.change}"><td>${line.from ?? ""}</td><td>${line.to ?? ""}</td><td>${COMPARE_CHANGE_MARKS[line.change]}</td><td><code>${e(line.text)}</code></td></tr>`;
+            return `${gapRow(index - (position > 0 ? shown[position - 1].index + 1 : 0))}<tr class="compare-line compare-${line.change}"><td>${line.from ?? ""}</td><td>${line.to ?? ""}</td><td>${COMPARE_CHANGE_MARKS[line.change]}</td><td><code>${e(line.text)}</code></td></tr>`;
         })
         .join("");
-    return `${summary}<div class="compare-scroll" tabindex="0" role="region" aria-label="Config lines"><table class="compare-lines"><thead class="visually-hidden"><tr><th scope="col">Line before</th><th scope="col">Line after</th><th scope="col">Change</th><th scope="col">Text</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    return `${summary}<div class="compare-scroll" tabindex="0" role="region" aria-label="Config lines"><table class="compare-lines"><thead class="visually-hidden"><tr><th scope="col">Line before</th><th scope="col">Line after</th><th scope="col">Change</th><th scope="col">Text</th></tr></thead><tbody>${rows}${gapRow(lines.length - 1 - shown.at(-1).index)}</tbody></table></div>`;
 }
 
 const PIPELINE_FILE_CHANGES = { added: "added", removed: "removed" };
@@ -7918,23 +7902,24 @@ function renderPipelineComparison(summary, { from, to }) {
         rows
             ? `<tbody><tr class="compare-section"><th colspan="3" scope="colgroup">${title}<span class="compare-count">${count}</span></th></tr>${rows}</tbody>`
             : "";
-    return `${renderCompareSummary(text, files)}${link}<div class="compare-scroll" tabindex="0" role="region" aria-label="Commits and files"><table class="compare-table">${section("Commits", summary.commits.length, commitRows)}${section("Files", files.length, fileRows)}</table></div>`;
+    return `${renderCompareSummary(text, files)}${link}<div class="compare-scroll" tabindex="0" role="region" aria-label="Commits and files"><table class="compare-table"><thead><tr><th scope="col">Commit or file</th><th scope="col">Message or lines</th><th scope="col">Change</th></tr></thead>${section("Commits", summary.commits.length, commitRows)}${section("Files", files.length, fileRows)}</table></div>`;
 }
 
-// What the address asks to compare. Without a pair, the first two sets in use,
-// or else the newest version with the one before it.
+// What the address asks to compare.
 function parseCompareState(search = window.location.search) {
     const params = new URLSearchParams(search);
     const kind = Object.hasOwn(COMPARE_KINDS, params.get("what")) ? params.get("what") : "params";
     return { kind, from: params.get("from"), to: params.get("to"), hideSame: params.get("all") !== "1" };
 }
 
+// The pair to compare. A side that names none of the choices gets one of the
+// first two sets in use, or else of the newest version and the one before it.
 function chooseComparedPair(choices, { from = null, to = null } = {}) {
     const find = (name) => choices.find((choice) => choice.names.includes(name));
     const twoInUse = choices.filter((choice) => choice.inUse).length > 1;
-    const [defaultFrom, defaultTo] = twoInUse ? choices : [choices[1], choices[0]];
-    const chosenFrom = find(from) ?? defaultFrom;
-    const chosenTo = [find(to), defaultTo, defaultFrom].find((choice) => choice && choice !== chosenFrom);
+    const defaults = twoInUse ? choices.slice(0, 2) : [choices[1], choices[0]];
+    const chosenFrom = find(from) ?? defaults.find((choice) => choice !== find(to));
+    const chosenTo = [find(to), defaults[1], defaults[0]].find((choice) => choice && choice !== chosenFrom);
     return { from: chosenFrom, to: chosenTo };
 }
 
@@ -7968,11 +7953,13 @@ function renderCompareShell({ kind, hideSame }) {
         <label class="compare-picker"><span>From</span><select id="compare-from" disabled><option>Loading…</option></select></label>
         <button type="button" id="compare-swap" class="params-toolbar-btn" aria-label="Swap From and To" title="Swap From and To" disabled>⇄</button>
         <label class="compare-picker"><span>To</span><select id="compare-to" disabled><option>Loading…</option></select></label>
-        ${hideSameLabel ? `<label class="compare-toggle"><input type="checkbox" id="compare-hide-same"${hideSame ? " checked" : ""}> ${hideSameLabel}</label>` : ""}
+        ${hideSameLabel ? `<label class="compare-toggle"><input type="checkbox" id="compare-hide-same"${hideSame ? " checked" : ""} disabled> ${hideSameLabel}</label>` : ""}
         ${kind === "params" ? `<button type="button" id="compare-download" class="params-toolbar-btn" disabled>Download TSV</button>` : ""}
     </div>
     <dl id="compare-about" class="compare-about"></dl>
-    <div id="compare-result" aria-live="polite" aria-busy="true"></div>
+    <p id="compare-status" class="visually-hidden" role="status"></p>
+    <div id="compare-missing"></div>
+    <div id="compare-result" aria-busy="true"></div>
 </section>`;
 }
 
@@ -7997,25 +7984,30 @@ function downloadText(fileName, text, type) {
 async function initCompareTab(container) {
     const state = parseCompareState();
     const { kind } = state;
-    const { loadChoices, compare, render } = COMPARE_KINDS[kind];
+    const { label, loadChoices, compare, render } = COMPARE_KINDS[kind];
     container.innerHTML = renderCompareShell(state);
     const element = (id) => container.querySelector(`#compare-${id}`);
-    const resultEl = element("result");
+
+    function showResult(html) {
+        element("result").innerHTML = html;
+        element("result").removeAttribute("aria-busy");
+        // Only the sentence above the table is read out, not all of it.
+        element("status").textContent =
+            element("result").querySelector(".compare-summary, .compare-note")?.textContent ?? "";
+    }
 
     let choices = [];
     try {
         choices = await loadChoices();
         if (choices.length < 2) throw new Error("There are not two of them to compare.");
     } catch (err) {
-        resultEl.innerHTML = renderCompareNote(
-            `Could not load the ${COMPARE_KINDS[kind].label.toLowerCase()}. ${err?.message ?? ""}`
-        );
-        resultEl.removeAttribute("aria-busy");
+        for (const id of ["from", "to"]) element(id).innerHTML = "<option>—</option>";
+        showResult(renderCompareNote(`Could not load the ${label.toLowerCase()}. ${err?.message ?? ""}`));
         return;
     }
 
     let pair = chooseComparedPair(choices, state);
-    let result = null;
+    let result = null; // what was loaded for `pair`, or null until it is
     let generation = 0;
     const shown = () => ({ ...pair, hideSame: state.hideSame });
 
@@ -8026,49 +8018,46 @@ async function initCompareTab(container) {
         window.history.replaceState(null, "", paramsTabUrl("compare", params));
     }
 
-    function drawResult() {
-        resultEl.innerHTML = render(result, shown());
-        resultEl.removeAttribute("aria-busy");
-        if (element("download")) element("download").disabled = false;
-    }
-
     async function load() {
         const current = ++generation;
+        result = null;
+        if (element("download")) element("download").disabled = true;
         element("from").innerHTML = renderCompareOptions(choices, pair.from);
         element("to").innerHTML = renderCompareOptions(
             choices.filter((choice) => choice !== pair.from),
             pair.to
         );
         element("about").innerHTML = renderComparedChoice("From", pair.from) + renderComparedChoice("To", pair.to);
-        resultEl.setAttribute("aria-busy", "true");
+        element("result").setAttribute("aria-busy", "true");
         try {
             const loaded = await compare(pair.from, pair.to);
             if (current !== generation) return;
             result = loaded;
-            drawResult();
+            showResult(render(result, shown()));
+            if (element("download")) element("download").disabled = false;
         } catch (err) {
-            if (current !== generation) return;
-            resultEl.innerHTML = renderCompareNote(err?.message ?? "Could not compare the two.");
-            resultEl.removeAttribute("aria-busy");
-            if (element("download")) element("download").disabled = true;
+            if (current === generation) showResult(renderCompareNote(err?.message ?? "Could not compare the two."));
         }
     }
 
     function choose(from, to) {
         // Choosing the other side's item swaps the two.
         pair = chooseComparedPair(choices, { from, to: from === to ? pair.from.id : to });
+        element("missing").innerHTML = "";
         writeAddress();
         return load();
     }
 
-    for (const id of ["from", "to", "swap"]) element(id).disabled = false;
+    for (const id of ["from", "to", "swap", "hide-same"]) {
+        if (element(id)) element(id).disabled = false;
+    }
     element("from").addEventListener("change", (evt) => choose(evt.target.value, pair.to.id));
     element("to").addEventListener("change", (evt) => choose(pair.from.id, evt.target.value));
     element("swap").addEventListener("click", () => choose(pair.to.id, pair.from.id));
     element("hide-same")?.addEventListener("change", (evt) => {
         state.hideSame = evt.target.checked;
         writeAddress();
-        if (result) drawResult();
+        if (result) showResult(render(result, shown()));
     });
     element("download")?.addEventListener("click", () =>
         downloadText(
@@ -8077,6 +8066,15 @@ async function initCompareTab(container) {
             "text/tab-separated-values"
         )
     );
+
+    const missing = ["from", "to"].filter((side) => state[side] && !pair[side].names.includes(state[side]));
+    if (missing.length > 0) {
+        const notes = missing.map(
+            (side) => `${state[side]} is not in the list, so ${pair[side].label} is shown instead.`
+        );
+        element("missing").innerHTML = renderCompareNote(notes.join(" "));
+        writeAddress();
+    }
     await load();
 }
 
@@ -9085,16 +9083,18 @@ function renderParamsOverview() {
         </p>
         <p>
             Instead, every asset is processed with the same small number of established parameter sets, one for each
-            spike sorter. Their values are the pipeline's own defaults, with the few changes that files on DANDI need,
-            such as reading NWB. That way results can be compared from one Dandiset to the next.
+            spike sorter we run. Their values are the pipeline's own defaults with a few changes of ours. They read NWB
+            files, never skip a recording for its bad channels, and estimate motion in a way that needs less memory.
+            Using the same sets everywhere means that results can be compared from one Dandiset to the next.
         </p>
         <ul class="landing-conditions">
             <li>
-                <strong>A registered file never changes.</strong> When a release of the pipeline changes the defaults,
+                <strong>A registered file stays as it is.</strong> When a release of the pipeline changes the defaults,
                 we register a new file and point the set's name at it.
             </li>
             <li>
-                <strong>Every job records the file it ran with,</strong> so a result can be traced to its exact values.
+                <strong>Every job records the checksum of its file,</strong> so a result can be traced to its exact
+                values. Jobs up to release 1.3.2 are the exception, since their files were edited in September 2026.
             </li>
             <li>
                 <strong>Earlier files stay registered.</strong> You can
@@ -9151,8 +9151,15 @@ async function loadParamsPage() {
     showDiffResults();
     const container = document.getElementById("params-tab");
     if (tab === "compare") await initCompareTab(container);
-    else if (tab === "register") await initParamsEditor(container);
-    else await initParamsOverview(container);
+    else if (tab === "overview") await initParamsOverview(container);
+    else {
+        try {
+            await initParamsEditor(container);
+        } catch (err) {
+            container.innerHTML = "";
+            throw err;
+        }
+    }
 }
 
 /* ─── Params page: the Register tab ─────────────────────────────────────────── */
@@ -9546,14 +9553,7 @@ function initParamsEditorUI() {
     });
 
     document.getElementById("params-btn-download").addEventListener("click", () => {
-        const json = JSON.stringify(_paramsCurrentValues, null, 4);
-        const blob = new Blob([json], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = "params.json";
-        a.click();
-        URL.revokeObjectURL(url);
+        downloadText("params.json", JSON.stringify(_paramsCurrentValues, null, 4), "application/json");
     });
 
     document.getElementById("params-btn-copy").addEventListener("click", () => {
@@ -11378,8 +11378,6 @@ if (typeof module !== "undefined" && module.exports) {
         compareParams,
         compareLines,
         chooseComparedPair,
-        registryChoices,
-        loadPipelineChoices,
         parseDfSize,
         formatDfSize,
         parseSqueueTable,
@@ -11527,7 +11525,6 @@ if (typeof module !== "undefined" && module.exports) {
         renderVisualizationSection,
         runFailureStep,
         sortRuns,
-        uniquePipelineEntries,
         showError,
         showDiffResults,
         showLoading,

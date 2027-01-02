@@ -36,6 +36,7 @@ const RESPONSES = {
     [`${CORE}/queue/pipeline_configs.json`]: { pipelines: { "aind+ephys": { params: ["default", "lupin"] } } },
     [`${AIND}/registries/registered_params.json`]: PARAMS,
     [`${AIND}/registries/registered_configs.json`]: {
+        v8: registered("v8.config"),
         v9: registered("v9.config"),
         v10: registered("v10.config"),
         default: registered("v10.config"),
@@ -47,8 +48,16 @@ const RESPONSES = {
     },
     [`${AIND}/params/default-3.json`]: DEFAULT_3,
     [`${AIND}/params/lupin-3.json`]: { ...DEFAULT_3, spikesorting: { sorter: "lupin" } },
-    [`${AIND}/configs/v9.config`]: "a\nb\nc\nd\ne\nf\ng\nh\n",
-    [`${AIND}/configs/v10.config`]: "a\nb\nc\nd\ne\nf\ng\nx <y>\n",
+    [`${AIND}/configs/v8.config`]: "a\n",
+    [`${AIND}/configs/v9.config`]: "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\n",
+    [`${AIND}/configs/v10.config`]: "a\nb\nc\nd\nx <y>\nf\ng\nh\ni\nj\nk\nl\n",
+    "https://raw.githubusercontent.com/AllenNeuralDynamics/aind-ephys-pipeline/main/pipeline/default_params_schema.json":
+        {
+            type: "object",
+            properties: {
+                job_dispatch: { type: "object", properties: { strategy: { type: "string", default: "reset" } } },
+            },
+        },
     [`${S3_URL}/dandisets/001697/draft/assets.jsonld`]: [
         { path: "derivatives/jobs.tsv", contentUrl: [blobUrl("aaajobs")] },
         { path: "derivatives/paths.tsv", contentUrl: [blobUrl("bbbpaths")] },
@@ -170,6 +179,23 @@ describe("the Overview tab", () => {
     });
 });
 
+describe("the Register tab", () => {
+    it("shows the form, with the steps to submit a file in order", async () => {
+        await openPage("?view=params&tab=register");
+        expect(document.querySelector("h1").textContent).toBe("Register New Params File");
+        expect(JSON.parse(runs().querySelector("#params-output").textContent)).toEqual({
+            job_dispatch: { strategy: "reset" },
+        });
+        expect(texts(".params-instructions-num")).toEqual(["1", "2", "3", "4", "5"]);
+    });
+
+    it("does not go on loading when the schema cannot be loaded", async () => {
+        fetch.mockImplementation(async () => new Response(null, { status: 500 }));
+        await expect(openPage("?view=params&tab=register")).rejects.toThrow("HTTP 500");
+        expect(texts("#params-tab")).toEqual([""]);
+    });
+});
+
 describe("the Compare tab", () => {
     it("compares the first two sets in use, and offers each file once", async () => {
         await openPage("?view=params&tab=compare");
@@ -235,10 +261,86 @@ describe("the Compare tab", () => {
 
     it("shows the newest two configs as changed lines with their context", async () => {
         await openPage("?view=params&tab=compare&what=config");
-        expect(texts("#compare-from option")).toEqual(["default (v10)", "v9"]);
+        expect(texts("#compare-from option")).toEqual(["default (v10)", "v9", "v8"]);
         expect(runs().querySelector("#compare-from").value).toBe("v9");
         expect(texts(".compare-summary .compare-badge")).toEqual(["+ 1 added", "− 1 removed"]);
-        expect(texts(".compare-lines tbody tr")).toEqual(["4 unchanged lines", "55e", "66f", "77g", "8−h", "8+x <y>"]);
+        expect(texts(".compare-lines tbody tr")).toEqual([
+            "1 unchanged line",
+            ...["22b", "33c", "44d", "5−e", "5+x <y>", "66f", "77g", "88h"],
+            "4 unchanged lines",
+        ]);
+
+        change("#compare-from", "v8");
+        expect([param("what"), param("from"), param("to")]).toEqual(["config", "v8", "v10"]);
+    });
+
+    it("links to each kind of comparison", async () => {
+        await openPage("?view=params&tab=compare&what=config");
+        const links = [...runs().querySelectorAll(".compare-kinds a")];
+        expect(links.map((link) => [link.textContent, link.getAttribute("href"), link.ariaCurrent])).toEqual([
+            ["Parameter sets", "?view=params&tab=compare", null],
+            ["Cluster configs", "?view=params&tab=compare&what=config", "true"],
+            ["Pipeline versions", "?view=params&tab=compare&what=pipeline", null],
+        ]);
+    });
+
+    it("never shows one pair's result under the names of another", async () => {
+        const respond = fetch.getMockImplementation();
+        let finish = null;
+        fetch.mockImplementation((url) =>
+            String(url).endsWith("default-2.json")
+                ? new Promise((resolve) => (finish = () => resolve(new Response(null, { status: 503 }))))
+                : respond(url)
+        );
+        await openPage("?view=params&tab=compare");
+        const toggle = runs().querySelector("#compare-hide-same");
+        const download = runs().querySelector("#compare-download");
+        const shown = runs().querySelector("#compare-result").innerHTML;
+
+        change("#compare-to", "default-v1.5.2");
+        expect(download.disabled).toBe(true);
+        toggle.click();
+        expect(runs().querySelector("#compare-result").innerHTML).toBe(shown);
+        expect(runs().querySelector("#compare-result").getAttribute("aria-busy")).toBe("true");
+
+        await vi.waitFor(() => expect(finish).not.toBeNull());
+        finish();
+        await vi.waitFor(() => expect(texts(".compare-note")[0]).toContain("default-2.json (HTTP 503)"));
+        toggle.click();
+        expect(texts(".compare-note")[0]).toContain("default-2.json (HTTP 503)");
+        expect(download.disabled).toBe(true);
+    });
+
+    it("keeps the last choice when an earlier one answers later", async () => {
+        const respond = fetch.getMockImplementation();
+        let answer = null;
+        await openPage("?view=params&tab=compare");
+        fetch.mockImplementation((url) =>
+            String(url).endsWith("default-2.json")
+                ? new Promise((resolve) => (answer = () => resolve(respond(url))))
+                : respond(url)
+        );
+        change("#compare-to", "default-v1.5.2");
+        await vi.waitFor(() => expect(answer).not.toBeNull());
+        change("#compare-to", "lupin-v1.5.3");
+        await vi.waitFor(() => expect(resultRows()).toHaveLength(1));
+        answer();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(texts(".compare-table thead th")[1]).toBe("default-v1.5.3 → lupin-v1.5.3");
+        expect(resultRows()).toHaveLength(1);
+    });
+
+    it("says when the address names something that is not in the list", async () => {
+        await openPage("?view=params&tab=compare&from=default-v9&to=default-v1.5.2");
+        expect(texts("#compare-missing")).toEqual([
+            "default-v9 is not in the list, so default (default-v1.5.3) is shown instead.",
+        ]);
+        expect([param("from"), param("to")]).toEqual(["default-v1.5.3", "default-v1.5.2"]);
+    });
+
+    it("reads out only the sentence above the table", async () => {
+        await openPage("?view=params&tab=compare");
+        expect(texts("[role=status]")).toEqual(["1 of 3 parameters differs~ 1 changed"]);
     });
 
     it("compares the two newest versions of the AIND pipeline, and no others", async () => {
@@ -246,7 +348,7 @@ describe("the Compare tab", () => {
         // One commit has one entry, as 1.5.3 and v1.5.3 do, and 1.10 comes after 1.5.
         expect(texts("#compare-from option")).toEqual(["1.10.0+bbbbbbb", "1.5.3", "1.4.0"]);
         expect(runs().querySelector("#compare-from").value).toBe("1.5.3");
-        expect(texts("#compare-about dd")[0]).toBe("3 jobs in the queue use this version.");
+        expect(texts("#compare-about dd")[0]).toBe("Used by 3 jobs.");
         expect(texts(".compare-summary strong")).toEqual(["2 commits, 2 files changed"]);
         expect(resultRows()).toEqual([
             ["1234567", "Fix <it>"],
@@ -292,6 +394,15 @@ describe("comparing", () => {
         ]);
     });
 
+    it("counts the settings of an emptied object, not the object", () => {
+        const rows = compareParams({ a: { b: { c: 1 } }, d: null }, { a: { b: {} }, d: { e: 2 } });
+        expect(rows.map(({ path, change }) => [path, change])).toEqual([
+            ["d.e", "added"],
+            ["a.b.c", "removed"],
+            ["d", "removed"],
+        ]);
+    });
+
     it("keeps the lines after an inserted one unchanged", () => {
         const lines = compareLines("a\nb\nc\n", "a\nnew\nb\nc\n");
         expect(lines.map(({ change, from, to }) => [change, from, to])).toEqual([
@@ -308,6 +419,7 @@ describe("comparing", () => {
         ["the newest two", [choice("3", true), choice("2"), choice("1")], {}, ["2", "3"]],
         ["the pair asked for", [choice("3"), choice("2"), choice("1")], { from: "1", to: "3" }, ["1", "3"]],
         ["another than From", [choice("3"), choice("2"), choice("1")], { from: "3" }, ["3", "2"]],
+        ["another than To", [choice("3"), choice("2"), choice("1")], { to: "2" }, ["3", "2"]],
         ["known names only", [choice("3"), choice("2")], { from: "nope", to: "nope" }, ["2", "3"]],
     ])("chooses %s", (_label, choices, asked, expected) => {
         const pair = chooseComparedPair(choices, asked);

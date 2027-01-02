@@ -3281,7 +3281,7 @@ a.prov-hash-link:hover {
     color: var(--color-text);
 }
 [data-theme="light"] .compare-card {
-    --change-added: #1a7f4b;
+    --change-added: #15693e;
     --change-removed: #b42318;
     --change-changed: #805500;
 }
@@ -3434,9 +3434,35 @@ a.prov-hash-link:hover {
     font-weight: 400;
 }
 @media (max-width: 640px) {
-    /* The box scrolls sideways rather than squeeze the names. */
-    .compare-table {
-        min-width: 560px;
+    /* A phone has no room for columns: each name goes above its values. */
+    .compare-table thead {
+        display: none;
+    }
+    .compare-table tr {
+        display: flex;
+        flex-wrap: wrap;
+        padding: 6px 12px;
+        border-bottom: 1px solid var(--color-border);
+    }
+    .compare-table .compare-section,
+    .compare-table .compare-section th {
+        background: var(--color-bg);
+    }
+    .compare-table tbody th,
+    .compare-table tbody td {
+        padding: 0;
+        border: 0;
+    }
+    .compare-table tbody th {
+        flex: 1 0 100%;
+    }
+    .compare-table tbody td:nth-child(2) {
+        flex: 1;
+        width: auto;
+        padding-right: 12px;
+    }
+    .compare-table tbody td:nth-child(3) {
+        width: auto;
     }
 }
 .compare-values,
