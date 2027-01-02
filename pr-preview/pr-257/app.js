@@ -9746,7 +9746,7 @@ function renderLandingPage() {
             <code>rate</code> greater than 10&nbsp;kHz.
         </p>
         <p class="landing-note">
-            <a href="?view=dashboard&amp;pipeline=lfp">See its jobs</a> or the
+            <a href="?view=dashboard&amp;pipeline=lfp">See its job results</a> and read its
             <a href="${e(QUALIFYING_LFP_README_URL)}" target="_blank" rel="noopener">full qualification conditions</a>.
         </p>
         <h3 class="landing-subheading">AIND Ephys</h3>
@@ -9767,7 +9767,7 @@ function renderLandingPage() {
             </li>
         </ul>
         <p class="landing-note">
-            <a href="?view=dashboard&amp;pipeline=aind-ephys">See its jobs</a> or the
+            <a href="?view=dashboard&amp;pipeline=aind-ephys">See its job results</a> and read its
             <a href="${e(QUALIFYING_AIND_README_URL)}" target="_blank" rel="noopener">full qualification conditions</a>
             for the exact checks and common failure modes.
         </p>
