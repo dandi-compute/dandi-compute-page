@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.24.0";
+const APP_VERSION = "1.24.1";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -1967,11 +1967,15 @@ async function loadAindPipelineRegistries() {
 // Memoized registry load so init() and loadQueueData() can share one in-flight
 // fetch; kicked off without await so it overlaps the queue-state/blob fetches.
 // loadAindPipelineRegistries never rejects (it warns and falls back to raw
-// values), so awaiting this promise cannot introduce a new failure mode.
+// values), so awaiting this promise cannot introduce a new failure mode. One
+// that came back without a registry is not kept, so that the next call tries again.
 let _registriesReady = null;
 
 function ensureRegistriesLoaded() {
-    if (!_registriesReady) _registriesReady = loadAindPipelineRegistries();
+    _registriesReady ??= loadAindPipelineRegistries().then((registries) => {
+        if (PARAMS_REGISTRY.length === 0 || CONFIG_REGISTRY.length === 0) _registriesReady = null;
+        return registries;
+    });
     return _registriesReady;
 }
 
@@ -7173,9 +7177,11 @@ function curationScriptValues(run = null) {
 
 // Python script that opens one of a job's analyzers in the SpikeInterface
 // GUI with the curation panel on. The DANDI copy is read-only, so the GUI's
-// "Save curation" button writes (and a re-run resumes from) a local JSON file
-// in the spikeinterface curation format. JSON string literals are valid
-// Python string literals, so JSON.stringify quotes every interpolated value.
+// "Save" button writes (and a re-run resumes from) a local JSON file in the
+// spikeinterface curation format. JSON string literals are valid Python string
+// literals, so JSON.stringify quotes every interpolated value.
+// spikeinterface-gui 0.15.1 cannot open the archived jobs without a curation_dict,
+// nor with one that lacks label_definitions.
 const pyString = (value) => JSON.stringify(String(value));
 
 // The ANALYZERS dict and RECORDING choice shared by the curation and export
@@ -7205,7 +7211,7 @@ from spikeinterface_gui import run_mainwindow
 # Postprocessed recordings of this job (DANDI Zarr asset IDs on the public S3 bucket)
 ${curationAnalyzerLines(analyzers)}
 
-# The DANDI copy is read-only: "Save curation" writes to (and a re-run resumes from) this file.
+# The DANDI copy is read-only: "Save" writes to (and a re-run resumes from) this file.
 CURATION_FILE = Path(f"${jobLabel}_{RECORDING}_curation.json")
 
 analyzer = si.load_sorting_analyzer(ANALYZERS[RECORDING], load_extensions=False)
@@ -7216,6 +7222,7 @@ else:
     curation = {
         "format_version": "2",
         "unit_ids": analyzer.unit_ids.tolist(),
+        "label_definitions": {"quality": {"label_options": ["good", "noise", "MUA"], "exclusive": True}},
         "manual_labels": [],
         "merges": [],
         "splits": [],
@@ -7230,7 +7237,7 @@ def save_curation(curation_data):
 
 run_mainwindow(
     analyzer,
-    mode="desktop",  # or "web" (pip install "spikeinterface-gui[web]") to curate in a browser tab
+    mode="desktop",  # or "web" (pip install "spikeinterface-gui[web]" "panel<1.12") to curate in a browser tab
     curation=True,
     curation_dict=curation,
     curation_callback=save_curation,
@@ -7239,13 +7246,13 @@ run_mainwindow(
 `;
 }
 
-const CURATION_EXPORT_INSTALL = "pip install neuroconv remfile";
+const CURATION_EXPORT_INSTALL = 'pip install "neuroconv[ecephys-minimal]" remfile';
 const DANDI_UPLOAD_DOCS_URL = "https://docs.dandiarchive.org/user-guide-sharing/uploading-data/";
 
 // Python script that applies a saved curation to the job's analyzer and writes
 // the curated units to a standalone NWB file (the curation JSON is embedded in
 // its notes), ready for anyone to upload to a Dandiset they own. Verified
-// against spikeinterface 0.105 / neuroconv 0.10 / dandi 0.80: the analyzer has
+// against spikeinterface 0.106 / neuroconv 0.11 / dandi 0.80: the analyzer has
 // no recording, so neuroconv gets a data-less stand-in carrying the analyzer's
 // channel metadata for the electrodes table; template_metrics saved by older
 // spikeinterface versions can't be carried through merges/splits, so they are
@@ -7290,7 +7297,9 @@ for extension in ("random_spikes", "noise_levels", "templates", "quality_metrics
 # output), so merged units must share most of their channels; lower SPARSITY_OVERLAP to relax this.
 SPARSITY_OVERLAP = 0.75
 curated = apply_curation(analyzer, curation, sparsity_overlap=SPARSITY_OVERLAP)
-curated.compute("template_metrics")  # recomputed from the curated templates
+# Recomputed from the curated templates. A curation that only labels units leaves the analyzer
+# on the read-only DANDI copy, so the result stays in memory.
+curated.compute("template_metrics", save=False)
 
 # The analyzer has no recording attached; the NWB electrodes table only needs its channel
 # metadata, so give the writer a data-less stand-in recording that carries it.
@@ -7454,7 +7463,7 @@ function renderCurationPage(run = null, fallback = null) {
               ]),
         `Install <a href="${e(SPIKEINTERFACE_GUI_URL)}" target="_blank" rel="noopener">SpikeInterface GUI</a> with S3 support: <code>${e(SPIKEINTERFACE_GUI_INSTALL)}</code>.`,
         `Copy the curation script, save it (e.g.&nbsp;<code>curate.py</code>) and run it with Python. Loading the analyzer's extensions takes a minute or two over the network.`,
-        `Label, merge, split or remove units in the curation panel (new to it? watch the <a href="${e(SPIKEINTERFACE_GUI_TUTORIAL_URL)}" target="_blank" rel="noopener">SpikeInterface GUI video tutorial</a>), then click <strong>Save curation</strong>. The archive copy is read-only, so the curation is saved to a local JSON file in the SpikeInterface curation format; re-running the script resumes from it. The traces view is disabled because the postprocessed output does not include the recording.`,
+        `Label, merge or remove units in the unit list, and split them in the spike amplitude panel (new to it? watch the <a href="${e(SPIKEINTERFACE_GUI_TUTORIAL_URL)}" target="_blank" rel="noopener">SpikeInterface GUI video tutorial</a>), then click <strong>Save</strong> in the curation panel. The archive copy is read-only, so the curation is saved to a local JSON file in the SpikeInterface curation format; re-running the script resumes from it. The traces view is disabled because the postprocessed output does not include the recording.`,
         `To share the curation, install the export tools (<code>${e(CURATION_EXPORT_INSTALL)}</code>) and run the export script (e.g.&nbsp;<code>export_curation.py</code>) next to the curation JSON. It applies the curation and writes the curated units to a standalone NWB file in <code>curated/</code>: labels in a <code>quality</code> column, merged and split units flagged, the curation JSON in the file's notes, and the session and subject metadata copied from the job's source asset.`,
         `Anyone can then upload the curated file to any Dandiset they own by following <a href="${e(DANDI_UPLOAD_DOCS_URL)}" target="_blank" rel="noopener">DANDI's upload instructions</a>.`,
     ];
@@ -7716,10 +7725,13 @@ async function resolvePipelineCompareRef(version) {
                 const resp = await cachedFetch(`${PIPELINE_API_BASE}/commits/${encodeURIComponent(ref)}`, {
                     headers: { Accept: "application/vnd.github+json" },
                 });
+                // Only an answer that there is no such commit is final.
+                if (!resp.ok && ![404, 422].includes(resp.status)) _pipelineCompareRefCache.delete(ref);
                 if (!resp.ok) return null;
                 const data = await resp.json();
                 return typeof data?.sha === "string" && data.sha ? data.sha : null;
             } catch {
+                _pipelineCompareRefCache.delete(ref);
                 return null;
             }
         })();
@@ -8110,23 +8122,23 @@ function renderCompareShell({ kind, hideSame }) {
     const kinds = Object.entries(COMPARE_KINDS)
         .map(
             ([key, { label }]) =>
-                `<a class="page-tab"${key === kind ? ' aria-current="true"' : ""} href="${e(paramsTabUrl("compare", key === "params" ? {} : { what: key }))}">${e(label)}</a>`
+                `<a class="page-tab" data-view="compare-${key}"${key === kind ? ' aria-current="true"' : ""} href="${e(paramsTabUrl("compare", key === "params" ? {} : { what: key }))}">${e(label)}</a>`
         )
         .join("");
     const { hideSameLabel } = COMPARE_KINDS[kind];
     return `<section class="compare-card">
     <nav class="page-tabs compare-kinds" aria-label="What to compare">${kinds}</nav>
     <div class="compare-pickers">
-        <label class="compare-picker"><span>From</span><select id="compare-from" disabled><option>Loading…</option></select></label>
-        <button type="button" id="compare-swap" class="params-toolbar-btn" aria-label="Swap From and To" title="Swap From and To" disabled>⇄</button>
-        <label class="compare-picker"><span>To</span><select id="compare-to" disabled><option>Loading…</option></select></label>
-        ${hideSameLabel ? `<label class="compare-toggle"><input type="checkbox" id="compare-hide-same"${hideSame ? " checked" : ""} disabled> ${hideSameLabel}</label>` : ""}
-        ${kind === "params" ? `<button type="button" id="compare-download" class="params-toolbar-btn" disabled>Download TSV</button>` : ""}
+        <label class="compare-picker"><span>From</span><select data-part="from" disabled><option>Loading…</option></select></label>
+        <button type="button" data-part="swap" class="params-toolbar-btn" aria-label="Swap From and To" title="Swap From and To" disabled>⇄</button>
+        <label class="compare-picker"><span>To</span><select data-part="to" disabled><option>Loading…</option></select></label>
+        ${hideSameLabel ? `<label class="compare-toggle"><input type="checkbox" data-part="hide-same"${hideSame ? " checked" : ""} disabled> ${hideSameLabel}</label>` : ""}
+        ${kind === "params" ? `<button type="button" data-part="download" class="params-toolbar-btn" disabled>Download TSV</button>` : ""}
     </div>
-    <dl id="compare-about" class="compare-about"></dl>
-    <p id="compare-status" class="visually-hidden" role="status"></p>
-    <div id="compare-missing"></div>
-    <div id="compare-result" aria-busy="true"></div>
+    <dl data-part="about" class="compare-about"></dl>
+    <p data-part="status" class="visually-hidden" role="status"></p>
+    <div data-part="missing"></div>
+    <div data-part="result" aria-busy="true"></div>
 </section>`;
 }
 
@@ -8153,7 +8165,7 @@ async function initCompareTab(container) {
     const { kind } = state;
     const { label, loadChoices, compare, render } = COMPARE_KINDS[kind];
     container.innerHTML = renderCompareShell(state);
-    const element = (id) => container.querySelector(`#compare-${id}`);
+    const element = (part) => container.querySelector(`[data-part="${part}"]`);
 
     function showResult(html) {
         element("result").innerHTML = html;
@@ -8170,7 +8182,7 @@ async function initCompareTab(container) {
     } catch (err) {
         for (const id of ["from", "to"]) element(id).innerHTML = "<option>—</option>";
         showResult(renderCompareNote(`Could not load the ${label.toLowerCase()}. ${err?.message ?? ""}`));
-        return;
+        return false;
     }
 
     let pair = chooseComparedPair(choices, state);
@@ -8182,7 +8194,11 @@ async function initCompareTab(container) {
         const params = { from: pair.from.id, to: pair.to.id };
         if (kind !== "params") params.what = kind;
         if (!state.hideSame) params.all = "1";
-        window.history.replaceState(null, "", paramsTabUrl("compare", params));
+        // The reader may have gone to another tab, or another comparison, meanwhile.
+        const panel = container.closest(".params-panel");
+        if (!panel?.isConnected) return;
+        panel.dataset.address = paramsTabUrl("compare", params);
+        if (!panel.hidden) window.history.replaceState(null, "", panel.dataset.address);
     }
 
     async function load() {
@@ -8205,6 +8221,10 @@ async function initCompareTab(container) {
         } catch (err) {
             if (current === generation) showResult(renderCompareNote(err?.message ?? "Could not compare the two."));
         }
+        // Without the sets in use, the list still works but starts from another pair.
+        const isListComplete = kind !== "params" || choices.some((choice) => choice.inUse);
+        const isLoaded = result !== null && result.kind !== "error" && isListComplete;
+        container.closest(".params-panel")?.toggleAttribute("data-failed", !isLoaded);
     }
 
     function choose(from, to) {
@@ -9189,20 +9209,16 @@ function initInlineHtmlFrames(root = document) {
 
 /* ─── Params page: its tabs, and the Overview tab ───────────── */
 const PARAMS_TABS = {
-    overview: {
-        label: "Overview",
-        title: "Pipeline Params",
-        subtitle: "",
-    },
+    overview: { label: "Overview", intro: "", init: initParamsOverview },
     register: {
         label: "Register",
-        title: "Register New Params File",
-        subtitle: `Create a custom parameter file for the <a href="${PIPELINE_REPO_URL}" target="_blank" rel="noopener">AIND Ephys Pipeline</a> and submit it for use in the compute pipeline.`,
+        intro: `Create a custom parameter file for the <a href="${PIPELINE_REPO_URL}" target="_blank" rel="noopener">AIND Ephys Pipeline</a> and submit it for use in the compute pipeline.`,
+        init: initParamsEditor,
     },
     compare: {
         label: "Compare",
-        title: "Compare Params",
-        subtitle: "What differs between two registered parameter sets, cluster configs or versions of the pipeline.",
+        intro: "What differs between two registered parameter sets, cluster configs or versions of the pipeline.",
+        init: initCompareTab,
     },
 };
 
@@ -9215,14 +9231,17 @@ function paramsTabUrl(tab, params = {}) {
     return `?${new URLSearchParams({ view: "params", ...(tab === "overview" ? {} : { tab }), ...params })}`;
 }
 
-function renderParamsTabs(current) {
-    const links = Object.entries(PARAMS_TABS)
-        .map(
-            ([tab, { label }]) =>
-                `<a class="page-tab"${tab === current ? ' aria-current="page"' : ""} href="${e(paramsTabUrl(tab))}">${label}</a>`
-        )
-        .join("");
-    return `<nav class="page-tabs" aria-label="Params">${links}</nav><div id="params-tab"></div>`;
+// What the page shows: a tab or, on Compare, one of the kinds of comparison.
+function parseParamsView(search = window.location.search) {
+    const tab = parseParamsTab(search);
+    return tab === "compare" ? `compare-${parseCompareState(search).kind}` : tab;
+}
+
+function renderParamsTabs() {
+    const links = Object.entries(PARAMS_TABS).map(
+        ([tab, { label }]) => `<a class="page-tab" data-tab="${tab}" href="${e(paramsTabUrl(tab))}">${label}</a>`
+    );
+    return `<nav class="page-tabs" aria-label="Parameters">${links.join("")}</nav>`;
 }
 
 const SORTER_NAMES = { kilosort4: "Kilosort 4", lupin: "Lupin", dartsort: "DARTsort" };
@@ -9234,10 +9253,12 @@ function renderParamsInUse(pipelines) {
     if (pipelines === null) return `<p class="landing-note">The sets in use could not be loaded.</p>`;
     return pipelines
         .map(({ pipeline, sets }) => {
-            const heading = `<h3 class="landing-subheading">${e(pipelineDisplayName(pipeline))}</h3>`;
-            if (sets === null) return `${heading}<p class="landing-note">Its sets could not be loaded.</p>`;
-            if (sets.length === 0) return `${heading}<p class="landing-note">No sets in use yet.</p>`;
-            const hasSorters = sets.some((set) => set.sorter !== null);
+            const count = sets?.length ? `<span>${sets.length} ${sets.length === 1 ? "set" : "sets"}</span>` : "";
+            const group = (content) =>
+                `<section class="params-pipeline"><header class="params-pipeline-header"><h3>${e(pipelineDisplayName(pipeline))}</h3>${count}</header>${content}</section>`;
+            if (sets === null) return group(`<p class="landing-note">Its sets could not be loaded.</p>`);
+            if (sets.length === 0) return group(`<p class="landing-note">No sets in use yet.</p>`);
+            const hasSorters = sets.some((set) => set.sorter);
             const rows = sets
                 .map((set) => {
                     const name = set.sourceUrl
@@ -9248,7 +9269,9 @@ function renderParamsInUse(pipelines) {
                     return `<tr><th scope="row">${name}</th>${sorter}<td>${description}</td></tr>`;
                 })
                 .join("");
-            return `${heading}<table class="landing-resources-table"><thead><tr><th scope="col">Set</th>${hasSorters ? '<th scope="col">Spike sorter</th>' : ""}<th scope="col">Description</th></tr></thead><tbody>${rows}</tbody></table>`;
+            return group(
+                `<div class="params-pipeline-table"><table class="landing-resources-table"><thead><tr><th scope="col">Set</th>${hasSorters ? '<th scope="col">Spike sorter</th>' : ""}<th scope="col">Description</th></tr></thead><tbody>${rows}</tbody></table></div>`
+            );
         })
         .join("");
 }
@@ -9256,7 +9279,7 @@ function renderParamsInUse(pipelines) {
 function renderParamsOverview() {
     return `<div class="landing-page">
     <section class="landing-card">
-        <h2 class="landing-heading">How we choose params</h2>
+        <h2 class="landing-heading">How we choose parameters</h2>
         <p>
             DANDI Compute runs passively. It finds <a href="./">qualifying assets</a> on the DANDI Archive and
             processes them without anyone explicitly triggering the tasks, so the parameters of individual jobs are
@@ -9328,11 +9351,13 @@ async function loadParamsInUse() {
     );
 }
 
-// The spike sorter a params file selects, or null for one that sorts no spikes.
+// The spike sorter a params file selects, null for one that sorts no spikes, or
+// undefined when the file could not be loaded.
 async function fetchSpikeSorter(path) {
     const params = await cachedFetch(codeRepoRawUrl(path))
-        .then((resp) => (resp.ok ? resp.json() : null))
-        .catch(() => null);
+        .then((resp) => (resp.ok ? resp.json() : undefined))
+        .catch(() => undefined);
+    if (params === undefined) return undefined;
     if (!params?.spikesorting) return null;
     // Without a sorter of its own, a file leaves the choice to the pipeline, which runs Kilosort 4.
     const sorter = params.spikesorting.sorter ?? "kilosort4";
@@ -9343,25 +9368,93 @@ async function initParamsOverview(container) {
     container.innerHTML = renderParamsOverview();
     const pipelines = await loadParamsInUse().catch(() => null);
     container.querySelector("#params-in-use").innerHTML = renderParamsInUse(pipelines);
+    return pipelines?.every(({ sets }) => sets?.every(({ sorter }) => sorter !== undefined)) ?? false;
 }
 
 async function loadParamsPage() {
-    const tab = parseParamsTab();
-    const { title, subtitle } = PARAMS_TABS[tab];
-    setPageCopy(title, subtitle);
-    document.getElementById("runs").innerHTML = renderParamsTabs(tab);
+    setPageCopy("Pipeline Parameters", "");
+    document.getElementById("runs").innerHTML = renderParamsTabs();
     showDiffResults();
-    const container = document.getElementById("params-tab");
-    if (tab === "compare") await initCompareTab(container);
-    else if (tab === "overview") await initParamsOverview(container);
-    else {
-        try {
-            await initParamsEditor(container);
-        } catch (err) {
-            container.innerHTML = "";
-            throw err;
-        }
+    await showParamsView();
+}
+
+const paramsPanel = (view) => document.querySelector(`#runs > .params-panel[data-view="${view}"]`);
+
+// Show the view the address names. Each has a panel, which is built once and then
+// only hidden, so that going back and forth is instant. A panel remembers the
+// address it shows. It is built anew for another one, such as a shared link to a
+// different pair, or when something in it could not be loaded.
+async function showParamsView() {
+    const address = window.location.search;
+    const view = parseParamsView(address);
+    const tab = parseParamsTab(address);
+    const kept = paramsPanel(view);
+    const isKept = kept?.dataset.address === address && !kept.hasAttribute("data-failed");
+    const panel = isKept ? kept : document.createElement("div");
+    if (!isKept) {
+        panel.className = "params-panel";
+        panel.dataset.view = view;
+        panel.dataset.address = address;
     }
+    const hadFocus = document.activeElement?.closest("#runs > .params-panel:not([hidden])");
+
+    // Replacing the old panel leaves what is still loading into it without effect.
+    if (isKept) panel.hidden = false;
+    else if (kept) kept.replaceWith(panel);
+    else document.getElementById("runs").append(panel);
+    for (const other of document.querySelectorAll("#runs > .params-panel")) other.hidden = other !== panel;
+    for (const link of document.querySelectorAll("#runs > .page-tabs .page-tab")) {
+        if (link.dataset.tab !== tab) {
+            link.removeAttribute("aria-current");
+            continue;
+        }
+        link.setAttribute("aria-current", "page");
+        // The tab leads back to the kind of comparison last shown.
+        link.dataset.view = view;
+    }
+    document.querySelector(".page-content")?.classList.toggle("params-page", tab === "register");
+
+    const { intro, init } = PARAMS_TABS[tab];
+    let isLoaded = true;
+    let loading = null;
+    if (!isKept) {
+        panel.innerHTML = `${intro ? `<p class="params-intro">${intro}</p>` : ""}<div></div>`;
+        loading = init(panel.lastElementChild);
+    }
+    // The focus was on something that is no longer shown.
+    if (hadFocus && !document.activeElement?.closest("#runs > .params-panel:not([hidden])")) {
+        const kindLink = panel.querySelector(".compare-kinds [aria-current]");
+        const isSameTab = hadFocus.dataset.view.startsWith("compare-") && tab === "compare";
+        const target = isSameTab ? kindLink : document.querySelector("#runs > .page-tabs [aria-current]");
+        target?.focus({ preventScroll: true });
+    }
+    try {
+        isLoaded = (await loading) !== false;
+    } catch (err) {
+        isLoaded = false;
+        panel.innerHTML = `<div class="error-state" role="alert"><p>${e(err?.message || "The parameters could not be loaded.")}</p></div>`;
+    }
+    if (!isLoaded) panel.setAttribute("data-failed", "");
+}
+
+// Links between the views switch in place. A full load of the page would flash,
+// and start everything over.
+function initParamsNavigation() {
+    document.addEventListener("click", (evt) => {
+        if (_viewMode !== "params" || evt.defaultPrevented) return;
+        if (evt.button !== 0 || evt.metaKey || evt.ctrlKey || evt.shiftKey || evt.altKey) return;
+        const link = evt.target instanceof Element ? evt.target.closest("a[href^='?view=params']") : null;
+        if (!link || (link.target && link.target !== "_self")) return;
+        evt.preventDefault();
+        // A tab opens where it was left.
+        const address = paramsPanel(link.dataset.view)?.dataset.address ?? link.getAttribute("href");
+        if (address !== window.location.search) window.history.pushState(null, "", address);
+        if (!link.closest(".page-tabs")) window.scrollTo(0, 0);
+        showParamsView();
+    });
+    window.addEventListener("popstate", () => {
+        if (_viewMode === "params") showParamsView();
+    });
 }
 
 /* ─── Params page: the Register tab ─────────────────────────────────────────── */
@@ -9794,24 +9887,23 @@ async function initParamsEditor(container) {
     }
     _paramsSchema = await schemaResp.json();
 
+    let hasPipelineDefaults = true;
     try {
         const defResp = await cachedFetch(PARAMS_PLACEHOLDER_URL);
-        if (defResp.ok) {
-            const text = stripTrailingCommas(await defResp.text());
-            _paramsDefaultValues = JSON.parse(text);
-        } else {
-            _paramsDefaultValues = paramsBuildDefaults(_paramsSchema);
-        }
+        if (!defResp.ok) throw new Error(`HTTP ${defResp.status}`);
+        _paramsDefaultValues = JSON.parse(stripTrailingCommas(await defResp.text()));
     } catch {
+        hasPipelineDefaults = false;
         _paramsDefaultValues = paramsBuildDefaults(_paramsSchema);
     }
 
     _paramsCurrentValues = JSON.parse(JSON.stringify(_paramsDefaultValues));
 
-    const pageContent = document.querySelector(".page-content");
-    if (pageContent) pageContent.classList.add("params-page");
-
-    container.innerHTML = renderParamsEditorShell();
+    if (!container.isConnected) return;
+    const warning = hasPipelineDefaults
+        ? ""
+        : `<p class="params-defaults-warning" role="alert">The pipeline's default values could not be loaded, so the form starts from those of its schema, which differ. Reload the page to try again.</p>`;
+    container.innerHTML = warning + renderParamsEditorShell();
     initParamsEditorUI();
 }
 
@@ -9893,7 +9985,7 @@ function renderLandingPage() {
         </p>
         <p>
             This also means that parameters are rarely tuned for a specific asset. Every asset is processed with the
-            same small number of established parameter sets. See <a href="?view=params">how we choose params</a>.
+            same small number of established parameter sets. See <a href="?view=params">how we choose parameters</a>.
         </p>
     </section>
 
@@ -11520,6 +11612,7 @@ async function init() {
     initHydrationPromotion();
     initFlatShowMore();
     initInPageFilterNavigation();
+    initParamsNavigation();
     syncTopNav(_viewMode);
 
     // The landing page is the default view (no `view` param). It has no queue
@@ -11534,11 +11627,7 @@ async function init() {
     }
 
     if (_viewMode === "params") {
-        try {
-            await loadParamsPage();
-        } catch (err) {
-            showError(err.message || "Failed to load the parameters.");
-        }
+        await loadParamsPage();
         return;
     }
     if (_viewMode === "curation") {
@@ -11601,6 +11690,7 @@ if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         loadParamsPage,
         parseParamsTab,
+        showParamsView,
         compareParams,
         compareLines,
         chooseComparedPair,
