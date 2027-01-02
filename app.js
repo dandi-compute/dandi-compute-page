@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.20.0";
+const APP_VERSION = "1.21.0";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -4926,6 +4926,7 @@ function stopMonitors() {
     diskMonitor.stop();
     queueHistory.stop();
     evictionsView.stop();
+    jobCoverageView.stop();
     checksumCoverageView.stop();
     _newestMonitorBranch.clear();
 }
@@ -5828,7 +5829,7 @@ async function fetchChecksumCoverage() {
 }
 
 // The share of `total` that `current` is, rounded down so that 100% means all of it; null without a total.
-function checksumPercent(current, total) {
+function coveragePercent(current, total) {
     if (!(total > 0)) return null;
     const percent = Math.floor((checksumNumber(current) / total) * 1000) / 10;
     return percent;
@@ -5842,19 +5843,19 @@ const formatChecksumTally = (blobs, bytes) =>
         ? "0"
         : `${checksumNumber(blobs).toLocaleString("en-US")} (${formatDfSize(checksumNumber(bytes))})`;
 
-function renderChecksumBar(percent) {
+function renderCoverageBar(percent, label) {
     if (percent === null) return "";
     const width = Math.max(0, Math.min(100, percent));
-    const bar = `<span class="checksum-bar" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${e(percent)}" aria-label="${e(`${percent}% current`)}"><span class="checksum-bar-fill" style="width: ${width}%"></span></span>`;
+    const bar = `<span class="coverage-bar" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${e(percent)}" aria-label="${e(`${percent}% ${label}`)}"><span class="coverage-bar-fill" style="width: ${width}%"></span></span>`;
     return bar;
 }
 
 // The total: how much of the mirror is current, what is left never read or
 // overdue, the oldest checksum, and which heads have had no run lately.
 function renderChecksumSummary(total, staleDays) {
-    const bytesPercent = checksumPercent(total.current_bytes, total.mirrored_bytes);
+    const bytesPercent = coveragePercent(total.current_bytes, total.mirrored_bytes);
     if (bytesPercent === null) return `<p class="eviction-empty">No checksum run has recorded its coverage yet.</p>`;
-    const blobsPercent = checksumPercent(total.current_blobs, total.mirrored_blobs);
+    const blobsPercent = coveragePercent(total.current_blobs, total.mirrored_blobs);
     const stale = Array.isArray(total.stale_heads) ? total.stale_heads : [];
     const parts = [
         `${formatDfSize(checksumNumber(total.current_bytes))} of ${formatDfSize(total.mirrored_bytes)}`,
@@ -5867,7 +5868,7 @@ function renderChecksumSummary(total, staleDays) {
         stale.length > 0
             ? `<p class="checksum-stale-note">⚠️ No run recorded in ${e(staleDays)} days for head${stale.length > 1 ? "s" : ""} ${e(stale.join(", "))}.</p>`
             : "";
-    const summary = `<div class="checksum-summary"><span class="checksum-percent">${e(bytesPercent)}% current</span>${renderChecksumBar(bytesPercent)}<span class="checksum-detail">${e(parts.join(" · "))}</span></div>${warning}`;
+    const summary = `<div class="checksum-summary"><span class="checksum-percent">${e(bytesPercent)}% current</span>${renderCoverageBar(bytesPercent, "current")}<span class="checksum-detail">${e(parts.join(" · "))}</span></div>${warning}`;
     return summary;
 }
 
@@ -5891,7 +5892,7 @@ function renderChecksumHeads(heads) {
             if (!head.recorded) {
                 return `<tr class="checksum-stale">${name}<td colspan="7">—</td><td>⚠️ no run recorded</td></tr>`;
             }
-            const percent = checksumPercent(head.current_bytes, head.mirrored_bytes);
+            const percent = coveragePercent(head.current_bytes, head.mirrored_bytes);
             const notes = [head.finished === false ? "stopped" : null, head.listed === false ? "not all listed" : null]
                 .filter(Boolean)
                 .join(", ");
@@ -5901,7 +5902,7 @@ function renderChecksumHeads(heads) {
             const cells = [
                 name,
                 `<td class="squeue-num" title="${e(title)}">${e(current)}</td>`,
-                `<td>${renderChecksumBar(percent)}</td>`,
+                `<td>${renderCoverageBar(percent, "current")}</td>`,
                 `<td class="squeue-num">${e(formatChecksumTally(head.never_read_blobs, head.never_read_bytes))}</td>`,
                 `<td class="squeue-num">${e(formatChecksumTally(head.overdue_blobs, head.overdue_bytes))}</td>`,
                 `<td class="squeue-num">${e(checksumNumber(head.unverifiable_blobs).toLocaleString("en-US"))}</td>`,
@@ -5993,6 +5994,163 @@ function createChecksumCoverageView() {
 const checksumCoverageView = createChecksumCoverageView();
 const initChecksumCoverage = (options) => checksumCoverageView.init(options);
 
+/* ─── Job coverage (the Status page) ────────────────────────── */
+// How many of the assets that qualify for each pipeline it has processed, in
+// total and per Dandiset. jobs.tsv cannot tell, since it lists no asset without
+// a job. The runner publishes dandi-compute-core's `jobs coverage` every 4
+// hours, one file per pipeline, on the global logs' job-coverage branch.
+const JOB_COVERAGE_PIPELINES = ["aind+ephys", "lfp"];
+const JOB_COVERAGE_SOURCE_URL = `${GLOBAL_LOGS_REPO_URL}/tree/job-coverage`;
+const JOB_COVERAGE_DOCS_URL =
+    "https://github.com/dandi-compute/dandi-compute-core/blob/main/docs/data_model.md#coverage-report";
+const JOB_COVERAGE_POLL_INTERVAL_MS = 15 * 60 * 1000;
+// Three missed counts mark a pipeline's figures stale.
+const JOB_COVERAGE_STALE_AFTER_MS = 12 * 60 * 60 * 1000;
+
+const jobCoverageUrl = (pipeline) => `${GLOBAL_LOGS_RAW_BASE}/job-coverage/${encodeURIComponent(pipeline)}.json`;
+const isJobCoverageCount = (counts) => Number.isFinite(counts?.qualifying) && Number.isFinite(counts?.successful);
+const isJobCoverage = (data) =>
+    isJobCoverageCount(data?.total) && Array.isArray(data.dandisets) && data.dandisets.every(isJobCoverageCount);
+
+// { pipeline, data, error }: data is null while nothing is published yet (404).
+// Never throws, so a failure stays with its pipeline.
+async function fetchPipelineJobCoverage(pipeline) {
+    try {
+        const resp = await cachedFetch(jobCoverageUrl(pipeline));
+        if (resp.status === 404) return { pipeline, data: null, error: null };
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        if (!isJobCoverage(data)) throw new Error("unreadable");
+        return { pipeline, data, error: null };
+    } catch (err) {
+        return { pipeline, data: null, error: `Could not load ${pipeline}.json (${err?.message || err}).` };
+    }
+}
+
+const fetchJobCoverage = () => Promise.all(JOB_COVERAGE_PIPELINES.map(fetchPipelineJobCoverage));
+
+// One row per Dandiset, each linking to the pipeline's jobs for it on the dashboard.
+function renderJobCoverageDandisets(pipeline, dandisets) {
+    const rows = dandisets
+        .map((counts) => {
+            const percent = coveragePercent(counts.successful, counts.qualifying);
+            const href = `?${new URLSearchParams({ view: "dashboard", dandiset: counts.dandiset_id, pipeline })}`;
+            return `<tr><td><a class="squeue-source" href="${e(href)}">${e(counts.dandiset_id)}</a></td><td class="squeue-num">${counts.successful.toLocaleString("en-US")}</td><td class="squeue-num">${counts.qualifying.toLocaleString("en-US")}</td><td class="squeue-num">${percent === null ? "—" : `${percent}%`}</td><td class="job-coverage-bar" aria-hidden="true">${renderCoverageBar(percent, "done")}</td></tr>`;
+        })
+        .join("");
+    const table = `<div class="job-coverage-scroll" tabindex="0" role="region" aria-label="${e(`${pipeline} Dandisets`)}"><table class="squeue-table"><thead><tr><th scope="col">Dandiset</th><th scope="col" class="squeue-num">Done</th><th scope="col" class="squeue-num">Qualifying</th><th scope="col" class="squeue-num">Share</th><th class="job-coverage-bar" aria-hidden="true"></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    return table;
+}
+
+// A pipeline's total, which opens to show its Dandisets.
+function renderPipelineJobCoverage({ pipeline, data, error }, now) {
+    const name = pipelineDisplayName(pipeline);
+    if (!data) {
+        const problem = error
+            ? `<span class="squeue-stderr">${e(error)}</span>`
+            : `<span class="squeue-reason">not published yet</span>`;
+        return `<div class="job-coverage-row"><strong>${e(name)}</strong>${problem}</div>`;
+    }
+    const { qualifying, successful } = data.total;
+    const percent = coveragePercent(successful, qualifying);
+    const age = now - Date.parse(data.generated_at);
+    const stale = !(age <= JOB_COVERAGE_STALE_AFTER_MS);
+    const counted = Number.isNaN(age) ? "counted at an unknown time" : `counted ${formatSnapshotAge(age)}`;
+    return `
+<details class="job-coverage-pipeline" data-pipeline="${e(pipeline)}">
+    <summary class="job-coverage-row">
+        <strong>${e(name)}</strong>
+        ${renderCoverageBar(percent, "done")}
+        <span class="job-coverage-share">${percent === null ? "—" : `${percent}%`}</span>
+        <span class="job-coverage-count">${successful.toLocaleString("en-US")} of ${qualifying.toLocaleString("en-US")} qualifying assets done</span>
+        <span class="${stale ? "job-coverage-stale" : "squeue-head"}" title="${e(data.generated_at ?? "")}">${stale ? "⚠️ " : ""}${e(counted)}</span>
+        ${error ? `<span class="squeue-refresh-failed" title="${e(error)}">refresh failed</span>` : ""}
+    </summary>
+    ${renderJobCoverageDandisets(name, data.dandisets)}
+</details>`;
+}
+
+// The Job Coverage widget. `pipelines` is what fetchJobCoverage returned, or
+// undefined while loading.
+function renderJobCoverage(pipelines, now = Date.now()) {
+    const status = pipelines === undefined ? renderSqueueStatus("connecting", "loading") : "";
+    const body = (pipelines ?? []).map((state) => renderPipelineJobCoverage(state, now)).join("");
+    return `
+<div class="squeue-bar">
+    <span class="squeue-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+    <a class="squeue-source" href="${e(JOB_COVERAGE_DOCS_URL)}" target="_blank" rel="noopener">about ↗</a>
+    <span class="squeue-bar-spacer"></span>
+    ${status}<a class="squeue-source" href="${e(JOB_COVERAGE_SOURCE_URL)}" target="_blank" rel="noopener">job-coverage ↗</a>
+</div>
+<div class="history-screen">${body}</div>`;
+}
+
+function createJobCoverageView() {
+    let pipelines = undefined;
+    let element = null;
+    let timer = null;
+
+    function draw() {
+        if (!element) return;
+        const opened = new Map(
+            [...element.querySelectorAll("details[open]")].map((details) => [
+                details.dataset.pipeline,
+                details.querySelector(".job-coverage-scroll").scrollTop,
+            ])
+        );
+        element.innerHTML = renderJobCoverage(pipelines);
+        for (const details of element.querySelectorAll("details")) {
+            if (!opened.has(details.dataset.pipeline)) continue;
+            details.open = true;
+            details.querySelector(".job-coverage-scroll").scrollTop = opened.get(details.dataset.pipeline);
+        }
+    }
+
+    async function load() {
+        const loaded = await fetchJobCoverage();
+        // A failed refresh keeps the figures last loaded.
+        pipelines = loaded.map((state, i) => {
+            const last = pipelines?.[i];
+            if (state.data || !last?.data) return state;
+            return { ...last, error: state.error ?? `${state.pipeline}.json is missing.` };
+        });
+        draw();
+    }
+
+    // The timer skips a hidden tab, so the age shown is out of date when it returns.
+    function loadIfVisible() {
+        if (document.visibilityState !== "hidden") load();
+    }
+
+    function init({ container }) {
+        if (!container) return Promise.resolve();
+        element = document.createElement("section");
+        element.id = "job-coverage";
+        element.className = "squeue-monitor history-monitor";
+        element.setAttribute("aria-label", "Share of the qualifying assets each pipeline has processed");
+        container.replaceChildren(element);
+        draw();
+        if (timer === null) {
+            timer = setInterval(loadIfVisible, JOB_COVERAGE_POLL_INTERVAL_MS);
+            document.addEventListener("visibilitychange", loadIfVisible);
+        }
+        return load();
+    }
+
+    function stop() {
+        if (timer !== null) clearInterval(timer);
+        timer = null;
+        document.removeEventListener("visibilitychange", loadIfVisible);
+        element = null;
+        pipelines = undefined;
+    }
+
+    return { init, stop };
+}
+
+const jobCoverageView = createJobCoverageView();
+const initJobCoverage = (options) => jobCoverageView.init(options);
+
 /* ─── Status page ───────────────────────────────────────────── */
 function renderStatusPage() {
     return `
@@ -6005,6 +6163,10 @@ function renderStatusPage() {
     <section class="status-section" aria-labelledby="status-history-heading">
         <h2 class="status-heading" id="status-history-heading">Queue History</h2>
         <div id="status-history"></div>
+    </section>
+    <section class="status-section" aria-labelledby="status-coverage-heading">
+        <h2 class="status-heading" id="status-coverage-heading">Job Coverage</h2>
+        <div id="status-coverage"></div>
     </section>
     <section class="status-section" aria-labelledby="status-disk-heading">
         <h2 class="status-heading" id="status-disk-heading">Disk Usage</h2>
@@ -11112,7 +11274,7 @@ async function init() {
     if (_viewMode === "status") {
         setPageCopy(
             "Cluster Status",
-            `The SLURM queue, disk usage, checksum coverage and blob evictions on MIT Engaging, from the snapshots the runner records to <a href="${GLOBAL_LOGS_REPO_URL}" target="_blank" rel="noopener">dandi-compute-global-logs</a>.`
+            `The SLURM queue, job coverage, disk usage, checksum coverage and blob evictions on MIT Engaging, from the snapshots the runner records to <a href="${GLOBAL_LOGS_REPO_URL}" target="_blank" rel="noopener">dandi-compute-global-logs</a>.`
         );
         // Nothing else to load: the monitors are the page.
         document.getElementById("runs").innerHTML = renderStatusPage();
@@ -11120,6 +11282,7 @@ async function init() {
         initSqueueMonitor({ container: document.getElementById("status-queue"), scheduling: true });
         initQueuePriorities();
         initQueueHistory({ container: document.getElementById("status-history") });
+        initJobCoverage({ container: document.getElementById("status-coverage") });
         initDiskMonitor({ container: document.getElementById("status-disk") });
         initChecksumCoverage({ container: document.getElementById("status-checksums") });
         initEvictions({ container: document.getElementById("status-evictions") });
@@ -11206,10 +11369,13 @@ if (typeof module !== "undefined" && module.exports) {
         renderBlobHeads,
         fetchEvictions,
         initEvictions,
+        fetchJobCoverage,
+        initJobCoverage,
+        renderJobCoverage,
         fetchChecksumCoverage,
         initChecksumCoverage,
         renderChecksumCoverage,
-        checksumPercent,
+        coveragePercent,
         parseTsvRecords,
         renderEvictions,
         summarizeEvictions,

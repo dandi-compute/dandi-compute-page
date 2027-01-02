@@ -48,10 +48,13 @@ const {
     renderStatusPage,
     fetchEvictions,
     initEvictions,
+    fetchJobCoverage,
+    initJobCoverage,
+    renderJobCoverage,
     fetchChecksumCoverage,
     initChecksumCoverage,
     renderChecksumCoverage,
-    checksumPercent,
+    coveragePercent,
     parseTsvRecords,
     renderEvictions,
     summarizeEvictions,
@@ -6432,12 +6435,13 @@ describe("common issue summary card", () => {
 });
 
 describe("Status page", () => {
-    it("lays the Status page out as queue, queue history, disk, checksum and eviction sections with their containers", () => {
+    it("lays the Status page out as queue, queue history, job coverage, disk, checksum and eviction sections with their containers", () => {
         const root = document.createElement("div");
         root.innerHTML = renderStatusPage();
         expect([...root.querySelectorAll(".status-heading")].map((h) => h.textContent)).toEqual([
             "SLURM Queue",
             "Queue History",
+            "Job Coverage",
             "Disk Usage",
             "Checksum Coverage",
             "Blob Evictions",
@@ -6888,6 +6892,130 @@ describe("blob evictions", () => {
     });
 });
 
+describe("job coverage", () => {
+    const NOW = Date.parse("2027-01-02T06:00:00Z");
+    const coverage = (pipeline, extra = {}) => ({
+        generated_at: "2027-01-02T02:48:51.899548+00:00",
+        pipeline,
+        params: ["default"],
+        total: { qualifying: 1607, successful: 159, successful_by_params: { default: 23 } },
+        dandisets: [
+            { dandiset_id: "000397", qualifying: 3, successful: 3, successful_by_params: { default: 1 } },
+            { dandiset_id: "000409", qualifying: 1604, successful: 156, successful_by_params: { default: 22 } },
+        ],
+        ...extra,
+    });
+    const root = (pipelines) => {
+        const element = document.createElement("div");
+        element.innerHTML = renderJobCoverage(pipelines, NOW);
+        return element;
+    };
+    const text = (element) => element.textContent.replace(/\s+/g, " ").trim();
+    const reply = (body, status = 200) => new Response(JSON.stringify(body), { status });
+
+    beforeEach(() => sessionStorage.clear());
+    afterEach(() => {
+        stopMonitors();
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        sessionStorage.clear();
+    });
+
+    it("shows how many of a pipeline's qualifying assets are done", () => {
+        const element = root([{ pipeline: "aind+ephys", data: coverage("aind+ephys"), error: null }]);
+        expect(text(element.querySelector("summary"))).toBe(
+            "aind-ephys 9.8% 159 of 1,607 qualifying assets done counted 3 h ago"
+        );
+        expect(element.querySelector("summary .coverage-bar").getAttribute("aria-label")).toBe("9.8% done");
+    });
+
+    it("lists the Dandisets, each linking to the pipeline's jobs for it", () => {
+        const element = root([{ pipeline: "aind+ephys", data: coverage("aind+ephys"), error: null }]);
+        const rows = [...element.querySelectorAll("tbody tr")].map((tr) => [...tr.cells].map((c) => c.textContent));
+        expect(rows).toEqual([
+            ["000397", "3", "3", "100%", ""],
+            ["000409", "156", "1,604", "9.7%", ""],
+        ]);
+        expect(element.querySelector("tbody a").getAttribute("href")).toBe(
+            "?view=dashboard&dandiset=000397&pipeline=aind-ephys"
+        );
+    });
+
+    it.each([
+        ["2027-01-01T18:00:00+00:00", false],
+        ["2027-01-01T17:59:00+00:00", true],
+        [undefined, true],
+    ])("marks figures counted at %s as stale: %s", (generatedAt, stale) => {
+        const data = coverage("lfp", { generated_at: generatedAt });
+        const element = root([{ pipeline: "lfp", data, error: null }]);
+        expect(element.querySelector(".job-coverage-stale") !== null).toBe(stale);
+    });
+
+    it("says what is missing for each pipeline on its own", () => {
+        const element = root([
+            { pipeline: "aind+ephys", data: null, error: null },
+            { pipeline: "lfp", data: null, error: "Could not load lfp.json (HTTP 500)." },
+        ]);
+        expect([...element.querySelectorAll(".job-coverage-row")].map(text)).toEqual([
+            "aind-ephysnot published yet",
+            "lfpCould not load lfp.json (HTTP 500).",
+        ]);
+    });
+
+    it.each([
+        [404, {}, null],
+        [500, {}, "HTTP 500"],
+        [200, {}, "unreadable"],
+        [200, coverage("lfp", { dandisets: [{ dandiset_id: "000397" }] }), "unreadable"],
+        [200, coverage("lfp", { total: undefined }), "unreadable"],
+    ])("loads nothing on HTTP %d with %o", async (status, body, problem) => {
+        global.fetch = vi.fn(async () => reply(body, status));
+        const loaded = await fetchJobCoverage();
+        expect(loaded).toEqual(
+            ["aind+ephys", "lfp"].map((pipeline) => ({
+                pipeline,
+                data: null,
+                error: problem && `Could not load ${pipeline}.json (${problem}).`,
+            }))
+        );
+    });
+
+    it("reads the job-coverage branch, and keeps the figures and the place in an open list when a refresh fails", async () => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        document.body.innerHTML = `<div id="status-coverage"></div>`;
+        global.fetch = vi.fn(async (url) => reply(coverage(url.includes("lfp") ? "lfp" : "aind+ephys")));
+        await initJobCoverage({ container: document.getElementById("status-coverage") });
+        const base =
+            "https://raw.githubusercontent.com/dandi-compute/dandi-compute-global-logs/refs/heads/job-coverage";
+        expect(global.fetch.mock.calls.map(([url]) => url)).toEqual([`${base}/aind%2Bephys.json`, `${base}/lfp.json`]);
+
+        const view = document.getElementById("job-coverage");
+        view.querySelector("details[data-pipeline='lfp']").open = true;
+        view.querySelector("details[data-pipeline='lfp'] .job-coverage-scroll").scrollTop = 30;
+        global.fetch = vi.fn(async (url) => (url.includes("lfp") ? reply({}, 500) : reply(coverage("aind+ephys"))));
+        sessionStorage.clear();
+        await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
+        const state = [...view.querySelectorAll("details")].map((details) => [
+            details.dataset.pipeline,
+            details.open,
+            details.querySelectorAll("tbody tr").length,
+            details.querySelector(".job-coverage-scroll").scrollTop,
+            details.querySelector(".squeue-refresh-failed")?.title,
+        ]);
+        expect(state).toEqual([
+            ["aind+ephys", false, 2, 0, undefined],
+            ["lfp", true, 2, 30, "Could not load lfp.json (HTTP 500)."],
+        ]);
+
+        // Coming back to the tab refreshes too. A file gone missing keeps its figures as well.
+        global.fetch = vi.fn(async () => reply({}, 404));
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.waitFor(() => expect(view.querySelectorAll(".squeue-refresh-failed")).toHaveLength(2));
+        expect(view.querySelector(".squeue-refresh-failed").title).toBe("aind+ephys.json is missing.");
+        expect(view.querySelectorAll("details")).toHaveLength(2);
+    });
+});
+
 describe("checksum coverage", () => {
     const TB = 1e12;
     const head = (name, extra = {}) => ({
@@ -6954,7 +7082,7 @@ describe("checksum coverage", () => {
         [3, 3, 100],
         [0, 0, null],
     ])("rounds %d of %d down to %s%%", (current, total, expected) => {
-        expect(checksumPercent(current, total)).toBe(expected);
+        expect(coveragePercent(current, total)).toBe(expected);
     });
 
     it("shows the total current with what is left, and flags the heads with no run lately", () => {
