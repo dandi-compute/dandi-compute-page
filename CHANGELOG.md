@@ -4,6 +4,7 @@
 
 ### 🚀 Enhancement
 
+- Added a Job Coverage section to the Status page. It shows how many of the qualifying assets each pipeline has processed, in total and per Dandiset. ([#254](https://github.com/dandi-compute/dandi-compute-page/pull/254))
 - Made every open log shareable. Its address names the job and the file, and a "Share link" button, which replaces "Open" on logs, copies it. ([#253](https://github.com/dandi-compute/dandi-compute-page/pull/253))
 - Gave partial successes, which failed but kept their spike sorting output, their own label, count and `status:partial` search. ([#252](https://github.com/dandi-compute/dandi-compute-page/pull/252))
 - Sped up sorting, filtering and refreshing the job list by building a card's sections, and their report iframes, only when they are opened. ([#249](https://github.com/dandi-compute/dandi-compute-page/pull/249))
