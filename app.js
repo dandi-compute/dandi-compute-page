@@ -3,7 +3,7 @@
    TODO: once this project migrates to TS + Vite, source this from
    package.json directly (e.g. via Vite's `define`) instead of duplicating
    it here. */
-const APP_VERSION = "1.19.0";
+const APP_VERSION = "1.20.0";
 const OWNER = "dandi-compute";
 const REPO = "001697";
 const BRANCH = "draft";
@@ -6494,20 +6494,25 @@ function renderTraceSection(tasks) {
 </details>`;
 }
 
+// How the modal shows a log file.
+const logFormat = (fileName) => ({ isHtml: fileName.endsWith(".html"), asTable: fileName === "trace.txt" });
+
+// The button that opens a log file in the modal.
+function renderLogButton(run, { name, url }) {
+    const { isHtml, asTable } = logFormat(name);
+    return `<button class="log-link"
+            data-log-url="${e(url)}"
+            data-log-label="${e(`${logLabel(name)} — ${run.jobId ?? run.path}`)}"
+            data-log-html="${isHtml}"
+            data-log-table="${asTable}"
+            ${run.jobId ? `data-log-ref="${e(`${run.jobId}/${name}`)}"` : ""}>${e(logLabel(name))}</button>`;
+}
+
 function renderLogSection(run, logFiles) {
     const buttons = logFiles
         .map((fname) => {
             const url = resolveBlobUrl(run, `${run.path}/logs/${fname}`);
-            if (!url) return "";
-            const isHtml = fname.endsWith(".html");
-            const isTsv = fname === "trace.txt";
-            const label = logLabel(fname);
-            return `<button class="log-link"
-            data-log-url="${e(url)}"
-            data-log-label="${e(label)}"
-            data-log-html="${isHtml}"
-            data-log-table="${isTsv}"
-            data-log-external="${e(url)}">${e(label)}</button>`;
+            return url ? renderLogButton(run, { name: fname, url }) : "";
         })
         .filter(Boolean)
         .join("");
@@ -8418,6 +8423,12 @@ function initLayoutToggle() {
 }
 /* ─── Log modal ─────────────────────────────────────────────── */
 let _modalGeneration = 0;
+// The open log's name in the page's address (see setLogInAddress).
+let _openLogRef = null;
+// The page's own title, while an open log has replaced it.
+let _pageTitle = null;
+// What had the focus before a log took it.
+let _focusBeforeLog = null;
 
 /* ─── Inline "Open" object URLs ─────────────────────────────────
    S3 blob objects are content-addressed and extension-less, so linking the
@@ -8490,6 +8501,11 @@ function selectModalContent(evt) {
 
 function initModal() {
     document.getElementById("log-modal-close").addEventListener("click", closeLogModal);
+    document.getElementById("log-modal-share").addEventListener("click", copyLogLink);
+    // Back can leave the address of the open log without leaving the page.
+    window.addEventListener("popstate", () => {
+        if (_openLogRef && !new URLSearchParams(window.location.search).has("log")) closeLogModal();
+    });
     document.getElementById("log-modal").addEventListener("click", (evt) => {
         if (evt.target === document.getElementById("log-modal")) closeLogModal();
     });
@@ -8502,13 +8518,13 @@ function initModal() {
     document.getElementById("runs").addEventListener("click", (evt) => {
         const btn = evt.target.closest(".log-link");
         if (!btn) return;
-        openLogModal(
-            btn.dataset.logUrl,
-            btn.dataset.logLabel,
-            btn.dataset.logHtml === "true",
-            btn.dataset.logExternal,
-            btn.dataset.logTable === "true"
-        );
+        openLogModal({
+            fileUrl: btn.dataset.logUrl,
+            title: btn.dataset.logLabel,
+            isHtml: btn.dataset.logHtml === "true",
+            asTable: btn.dataset.logTable === "true",
+            logRef: btn.dataset.logRef ?? null,
+        });
     });
 
     const runsEl = document.getElementById("runs");
@@ -8531,6 +8547,34 @@ function initModal() {
             openVizModal(link.dataset.vizUrl, link.dataset.vizLabel);
         });
     }
+}
+
+const SHARE_LABEL = "🔗 Share link";
+
+// Names the log file shown in the modal in the page's address ("<job ID>/<file
+// name>"), or takes it out (null). The address then opens the same page with the
+// same log (see openLinkedLog). It replaces the address rather than adding to the
+// history, and no filter reads it, so the list behind the modal stays as it is.
+function setLogInAddress(logRef) {
+    const url = new URL(window.location.href);
+    if (!logRef && !url.searchParams.has("log")) return;
+    if (logRef) url.searchParams.set("log", logRef);
+    else url.searchParams.delete("log");
+    url.search = url.searchParams.toString().replaceAll("%2F", "/");
+    window.history.replaceState(null, "", url);
+}
+
+function copyLogLink() {
+    const button = document.getElementById("log-modal-share");
+    const show = (label) => {
+        button.textContent = label;
+        setTimeout(() => (button.textContent = SHARE_LABEL), 1500);
+    };
+    if (!navigator.clipboard?.writeText) return show("Copy failed");
+    navigator.clipboard.writeText(window.location.href).then(
+        () => show("Link copied"),
+        () => show("Copy failed")
+    );
 }
 
 function setModalExternalLink(externalHref, externalLabel = "↗ Open") {
@@ -8559,30 +8603,67 @@ function setModalTitle(title) {
     }
 }
 
-function openLogModal(fileUrl, label, isHtml, externalHref, asTable) {
+// Opens the log file the page's address names (see setLogInAddress), from the
+// page's loaded jobs.
+function openLinkedLog(runs) {
+    const logRef = new URLSearchParams(window.location.search).get("log");
+    if (!logRef) return;
+    const [jobId, fileName = ""] = logRef.split("/", 2);
+    const run = runs.find((r) => r.jobId && r.jobId === jobId);
+    const fileUrl = run ? resolveBlobUrl(run, `${run.path}/logs/${fileName}`) : null;
+    if (fileUrl) {
+        const title = `${logLabel(fileName)} — ${jobId}`;
+        openLogModal({ fileUrl, title, logRef, ...logFormat(fileName) });
+        return;
+    }
+    // Failed jobs get moved to the archive, so a link can outlive its job's
+    // place on this page.
+    const archiveHref = `?${new URLSearchParams({ view: "archive", log: logRef })}`;
+    const problem = run
+        ? `${e(jobId)} has no log file named ${e(fileName)}.`
+        : _viewMode === "archive"
+          ? `${e(jobId)} is not on this page.`
+          : `${e(jobId)} is not on this page. It may have been archived, so <a href="${e(archiveHref)}">look for its log on the Archived Runs page</a>.`;
+    openHtmlModal("Log not found", `<p class="log-modal-error">${problem}</p>`);
+}
+
+// `logRef` names the file in the page's address while it is open, which is what
+// "Share link" copies. A job without an ID has none, and gets "Open" instead.
+function openLogModal({ fileUrl, title, isHtml, asTable, logRef = null }) {
     const overlay = document.getElementById("log-modal");
     const bodyEl = document.getElementById("log-modal-body");
 
     const generation = ++_modalGeneration;
     revokeModalObjectUrls();
 
-    setModalTitle(label);
+    setModalTitle(title);
     // Hide "Open" until the content is loaded; we then point it at an inline
     // object URL so the browser renders the file instead of downloading it.
     setModalExternalLink(null);
+    _openLogRef = logRef;
+    if (logRef) setLogInAddress(logRef);
+    document.getElementById("log-modal-share").hidden = !logRef;
+    _pageTitle ??= document.title;
+    document.title = title;
     overlay.hidden = false;
     document.body.style.overflow = "hidden";
 
     bodyEl.innerHTML = `<div class="log-modal-loading"><div class="spinner"></div> Loading…</div>`;
+    // So that the keyboard scrolls the log rather than the page behind it.
+    if (!overlay.contains(document.activeElement)) _focusBeforeLog = document.activeElement;
+    bodyEl.tabIndex = -1;
+    bodyEl.focus();
     fetchLogText(fileUrl).then((content) => {
         if (_modalGeneration !== generation) return;
         if (content === null) {
             // Fall back to the raw URL so the user can still try to retrieve it.
-            setModalExternalLink(externalHref);
+            setModalExternalLink(fileUrl);
             bodyEl.innerHTML = `<p class="log-modal-error">Failed to load log file.</p>`;
             return;
         }
-        setModalExternalLink(makeObjectUrl([content], isHtml ? "text/html" : "text/plain") ?? externalHref);
+        if (!logRef) {
+            setModalExternalLink(makeObjectUrl([content], isHtml ? "text/html" : "text/plain") ?? fileUrl);
+        }
         bodyEl.innerHTML = "";
         if (isHtml) {
             // Use srcdoc so the report renders inline regardless of the source
@@ -8590,7 +8671,7 @@ function openLogModal(fileUrl, label, isHtml, externalHref, asTable) {
             const iframe = document.createElement("iframe");
             iframe.className = "log-modal-iframe";
             iframe.setAttribute("sandbox", "allow-scripts");
-            iframe.setAttribute("title", label);
+            iframe.setAttribute("title", title);
             iframe.srcdoc = content;
             bodyEl.appendChild(iframe);
         } else if (asTable) {
@@ -8635,8 +8716,15 @@ function closeLogModal() {
     _modalGeneration++;
     const overlay = document.getElementById("log-modal");
     overlay.hidden = true;
+    document.getElementById("log-modal-share").hidden = true;
     document.body.style.overflow = "";
     document.getElementById("log-modal-body").innerHTML = "";
+    _focusBeforeLog?.focus();
+    _focusBeforeLog = null;
+    if (_pageTitle !== null) document.title = _pageTitle;
+    _pageTitle = null;
+    _openLogRef = null;
+    setLogInAddress(null);
 }
 
 function openHtmlModal(title, html, externalHref = null, externalLabel = "↗ Open") {
@@ -10516,9 +10604,7 @@ function renderIssueJobsTable(group) {
         .sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")))
         .map((run) => {
             const log = issueLogForRun(run);
-            const logBtn = log
-                ? `<button class="log-link" data-log-url="${e(log.url)}" data-log-label="${e(`${logLabel(log.name)} — ${run.jobId ?? run.path}`)}" data-log-html="false" data-log-table="false" data-log-external="${e(log.url)}">${e(logLabel(log.name))}</button>`
-                : `<span class="issue-muted">—</span>`;
+            const logBtn = log ? renderLogButton(run, log) : `<span class="issue-muted">—</span>`;
             const where = [run.subject ? `sub-${run.subject}` : null, run.session ? `ses-${run.session}` : null]
                 .filter(Boolean)
                 .join(" / ");
@@ -10757,6 +10843,7 @@ async function loadIssuesData() {
         renderIssuesPage(state);
         showResults();
         document.getElementById("layout-bar").style.display = "none";
+        openLinkedLog(failedRuns);
 
         const queue = [...scanRuns];
         const worker = async () => {
@@ -11105,6 +11192,7 @@ async function init() {
         return;
     }
     await loadQueueData();
+    openLinkedLog(_runsInScope);
 }
 
 document.addEventListener("DOMContentLoaded", init);
@@ -11227,6 +11315,7 @@ if (typeof module !== "undefined" && module.exports) {
         initLayoutToggle,
         loadQueueData,
         openHtmlModal,
+        openLinkedLog,
         neurosiftBlobUrl,
         neurosiftDandisetUrl,
         neurosiftSessionUrl,
