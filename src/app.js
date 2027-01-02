@@ -9078,7 +9078,7 @@ function renderParamsOverview() {
     <section class="landing-card">
         <h2 class="landing-heading">How we choose params</h2>
         <p>
-            DANDI Compute runs passively. It finds the <a href="./">qualifying assets</a> on the DANDI Archive and
+            DANDI Compute runs passively. It finds <a href="./">qualifying assets</a> on the DANDI Archive and
             processes them without anyone asking for it, so nobody is there to tune the parameters for each one.
         </p>
         <p>
