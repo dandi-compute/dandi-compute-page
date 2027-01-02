@@ -1,0 +1,316 @@
+// The Params page and its tabs. In a file of its own because the registries are
+// loaded once for the whole page, so other tests would get these fixtures.
+const fs = require("node:fs");
+const path = require("node:path");
+
+const { chooseComparedPair, compareLines, compareParams, loadParamsPage, parseParamsTab } = require("./app");
+
+const INDEX_HTML = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+const CORE = "https://raw.githubusercontent.com/dandi-compute/dandi-compute-core/main/src/dandi_compute_code";
+const AIND = `${CORE}/aind_ephys_pipeline`;
+const PIPELINE_API = "https://api.github.com/repos/AllenNeuralDynamics/aind-ephys-pipeline";
+const S3_URL = "https://dandiarchive.s3.amazonaws.com";
+const blobUrl = (id) => `${S3_URL}/blobs/${id.slice(0, 3)}/${id.slice(3, 6)}/${id}`;
+
+const registered = (path, description = "") => ({ path, md5: path, description });
+const PARAMS = {
+    "default-v1.5.2": registered("default-2.json", "The earlier defaults."),
+    "default-v1.5.3": registered("default-3.json", "Replaces `skip` with `strategy`."),
+    "lupin-v1.5.3": registered("lupin-3.json", "Selects Lupin <now>."),
+    default: registered("default-3.json", "The current defaults."),
+    lupin: registered("lupin-3.json", "The current Lupin set."),
+};
+const DEFAULT_3 = { pipeline_version: "1.5.3", job_dispatch: { strategy: "reset" }, spikesorting: { sorter: null } };
+const MAIN_SHA = "b".repeat(40);
+const jobs = [
+    ["job-1", "aind+ephys", "1.5.3"],
+    ["job-2", "aind+ephys", "1.5.3"],
+    ["job-3", "aind+ephys", "v1.4.0"],
+    ["job-7", "aind+ephys", "v1.5.3"],
+    ["job-4", "aind+ephys", "v1.10.0+bbbbbbb"],
+    ["job-5", "aind+ephys", "v1.10.0+bbbbbbb+ccccccc"],
+    ["job-6", "lfp", "v0.13.1"],
+].map(([id, pipeline, version]) => [id, "000777", "sub-a/sub-a.nwb", pipeline, version, "p", "c", "successful"]);
+const toTsv = (rows) => rows.map((row) => row.join("\t")).join("\n") + "\n";
+const RESPONSES = {
+    [`${CORE}/queue/pipeline_configs.json`]: { pipelines: { "aind+ephys": { params: ["default", "lupin"] } } },
+    [`${AIND}/registries/registered_params.json`]: PARAMS,
+    [`${AIND}/registries/registered_configs.json`]: {
+        v9: registered("v9.config"),
+        v10: registered("v10.config"),
+        default: registered("v10.config"),
+    },
+    [`${AIND}/params/default-2.json`]: {
+        pipeline_version: "1.5.2",
+        job_dispatch: { skip: false },
+        spikesorting: { sorter: null },
+    },
+    [`${AIND}/params/default-3.json`]: DEFAULT_3,
+    [`${AIND}/params/lupin-3.json`]: { ...DEFAULT_3, spikesorting: { sorter: "lupin" } },
+    [`${AIND}/configs/v9.config`]: "a\nb\nc\nd\ne\nf\ng\nh\n",
+    [`${AIND}/configs/v10.config`]: "a\nb\nc\nd\ne\nf\ng\nx <y>\n",
+    [`${S3_URL}/dandisets/001697/draft/assets.jsonld`]: [
+        { path: "derivatives/jobs.tsv", contentUrl: [blobUrl("aaajobs")] },
+        { path: "derivatives/paths.tsv", contentUrl: [blobUrl("bbbpaths")] },
+    ],
+    [blobUrl("aaajobs")]: toTsv([
+        ["job_id", "dandiset_id", "within_dandiset_path", "pipeline", "version", "params", "config", "status"],
+        ...jobs,
+    ]),
+    [blobUrl("bbbpaths")]: toTsv([
+        ["job_id", "path", "content_id"],
+        ...jobs.map(([id]) => [id, `derivatives/dandiset-000777/sub-a/${id}/dataset_description.json`, "ddd"]),
+    ]),
+    [`${PIPELINE_API}/commits/bbbbbbb`]: { sha: MAIN_SHA },
+    [`${PIPELINE_API}/compare/1.5.3...${MAIN_SHA}`]: {
+        ahead_by: 2,
+        behind_by: 0,
+        total_commits: 2,
+        commits: [{ sha: "1234567890", commit: { message: "Fix <it>\n\nMore." } }],
+        files: [
+            { filename: "main.nf", status: "modified", additions: 3, deletions: 1 },
+            { filename: "new.nf", status: "added", additions: 9, deletions: 0 },
+        ],
+    },
+    [`${PIPELINE_API}/compare/1.5.3...1.4.0`]: {
+        ahead_by: 0,
+        behind_by: 4,
+        total_commits: 0,
+        commits: [],
+        files: [],
+    },
+};
+
+const runs = () => document.getElementById("runs");
+const texts = (selector) => [...runs().querySelectorAll(selector)].map((el) => el.textContent.trim());
+const param = (name) => new URLSearchParams(window.location.search).get(name);
+const openPage = async (search) => {
+    window.history.replaceState(null, "", `/${search}`);
+    await loadParamsPage();
+};
+const change = (selector, value) => {
+    const select = runs().querySelector(selector);
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+};
+const resultRows = () =>
+    [...runs().querySelectorAll(".compare-table tbody tr:not(.compare-section)")].map((tr) =>
+        [...tr.cells].map((cell) => cell.textContent)
+    );
+
+beforeEach(() => {
+    document.body.innerHTML = new DOMParser().parseFromString(INDEX_HTML, "text/html").body.innerHTML;
+    sessionStorage.clear();
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url) => {
+            const body = RESPONSES[String(url)];
+            if (body === undefined) return new Response(null, { status: 404 });
+            return new Response(typeof body === "string" ? body : JSON.stringify(body), { status: 200 });
+        })
+    );
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe("the Params page's tabs", () => {
+    it.each([
+        ["?view=params", "overview"],
+        ["?view=params&tab=register", "register"],
+        ["?view=params&tab=compare", "compare"],
+        ["?view=params&tab=toString", "overview"],
+    ])("reads %s as the %s tab", (search, expected) => {
+        expect(parseParamsTab(search)).toBe(expected);
+    });
+
+    it("has one entry in the top bar, and a link to each tab", async () => {
+        const topBar = [...document.querySelectorAll(".site-view-toggle-link")].map((link) => link.textContent);
+        expect(topBar).toContain("Params");
+        expect(topBar).not.toContain("Comparisons");
+
+        await openPage("?view=params");
+        const tabs = [...runs().querySelectorAll(".page-tab")];
+        expect(
+            tabs.map((tab) => [tab.textContent, tab.getAttribute("href"), tab.getAttribute("aria-current")])
+        ).toEqual([
+            ["Overview", "?view=params", "page"],
+            ["Register", "?view=params&tab=register", null],
+            ["Compare", "?view=params&tab=compare", null],
+        ]);
+    });
+
+    it("opens the Compare tab at the address of the former Comparisons page", async () => {
+        window.history.replaceState(null, "", "/?view=compare");
+        document.dispatchEvent(new Event("DOMContentLoaded"));
+        await vi.waitFor(() => expect(texts(".compare-summary")).toHaveLength(1));
+        expect([param("view"), param("tab")]).toEqual(["params", "compare"]);
+        expect(document.querySelector(".site-params-link").getAttribute("aria-current")).toBe("page");
+    });
+});
+
+describe("the Overview tab", () => {
+    it("explains the approach and lists the sets in use in the queue's order", async () => {
+        await openPage("?view=params");
+        expect(document.querySelector("h1").textContent).toBe("Pipeline Params");
+        expect(runs().textContent).toContain("small number of established parameter sets");
+        const rows = [...runs().querySelectorAll("#params-in-use tbody tr")].map((tr) =>
+            [...tr.cells].map((cell) => cell.textContent)
+        );
+        expect(rows).toEqual([
+            ["default", "Kilosort 4", "1.5.3", "The current defaults."],
+            ["lupin", "Lupin", "1.5.3", "The current Lupin set."],
+        ]);
+    });
+
+    it("keeps the explanation when the sets cannot be loaded", async () => {
+        fetch.mockImplementation(async () => new Response(null, { status: 500 }));
+        await openPage("?view=params");
+        expect(runs().textContent).toContain("DANDI Compute runs passively.");
+        expect(texts("#params-in-use")).toEqual(["The sets in use could not be loaded."]);
+    });
+});
+
+describe("the Compare tab", () => {
+    it("compares the first two sets in use, and offers each file once", async () => {
+        await openPage("?view=params&tab=compare");
+        expect(texts("#compare-from option")).toEqual([
+            "default (default-v1.5.3)",
+            "lupin (lupin-v1.5.3)",
+            "default-v1.5.2",
+        ]);
+        expect(texts("#compare-to option")).toEqual(["lupin (lupin-v1.5.3)", "default-v1.5.2"]);
+        expect(texts(".compare-summary strong")).toEqual(["1 of 3 parameters differs"]);
+        expect(resultRows()).toEqual([["sorter", 'null→"lupin"', "~ changed"]]);
+        expect(runs().querySelector("#compare-about dd code").textContent).toBe("skip");
+        expect(runs().querySelector("#compare-about").textContent).toContain("Selects Lupin <now>.");
+    });
+
+    it("shows each kind of change under its section, and the unchanged ones on request", async () => {
+        await openPage("?view=params&tab=compare&from=default-v1.5.2&to=default");
+        expect(texts(".compare-summary .compare-badge")).toEqual(["~ 1 changed", "+ 1 added", "− 1 removed"]);
+        expect(texts(".compare-section")).toEqual(["General1", "job_dispatch2"]);
+        expect(resultRows()).toEqual([
+            ["pipeline_version", '"1.5.2"→"1.5.3"', "~ changed"],
+            ["strategy", '–→"reset"', "+ added"],
+            ["skip", "false→–", "− removed"],
+        ]);
+
+        const toggle = runs().querySelector("#compare-hide-same");
+        toggle.checked = false;
+        toggle.dispatchEvent(new Event("change", { bubbles: true }));
+        expect(resultRows().at(-1)).toEqual(["sorter", "null", "same"]);
+        expect(param("all")).toBe("1");
+    });
+
+    it("keeps the pair in the address by names that do not move on, and swaps it", async () => {
+        await openPage("?view=params&tab=compare");
+        change("#compare-to", "default-v1.5.2");
+        await vi.waitFor(() => expect(resultRows()).toHaveLength(3));
+        expect([param("from"), param("to")]).toEqual(["default-v1.5.3", "default-v1.5.2"]);
+
+        runs().querySelector("#compare-swap").click();
+        await vi.waitFor(() => expect(texts(".compare-table thead th")[1]).toBe("default-v1.5.2 → default-v1.5.3"));
+        expect([param("from"), param("to")]).toEqual(["default-v1.5.2", "default-v1.5.3"]);
+
+        // Choosing as From what To holds swaps them too.
+        change("#compare-from", "default-v1.5.3");
+        await vi.waitFor(() => expect(texts(".compare-table thead th")[1]).toBe("default-v1.5.3 → default-v1.5.2"));
+    });
+
+    it("downloads the differing parameters as TSV", async () => {
+        let blob = null;
+        vi.stubGlobal(
+            "URL",
+            Object.assign(URL, { createObjectURL: (b) => (blob = b) && "blob:x", revokeObjectURL: () => {} })
+        );
+        const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+        await openPage("?view=params&tab=compare");
+        runs().querySelector("#compare-download").click();
+        expect(click).toHaveBeenCalledOnce();
+        expect(await blob.text()).toBe(
+            'parameter\tdefault-v1.5.3\tlupin-v1.5.3\tchange\nspikesorting.sorter\tnull\t"lupin"\tchanged\n'
+        );
+        click.mockRestore();
+    });
+
+    it("shows the newest two configs as changed lines with their context", async () => {
+        await openPage("?view=params&tab=compare&what=config");
+        expect(texts("#compare-from option")).toEqual(["default (v10)", "v9"]);
+        expect(runs().querySelector("#compare-from").value).toBe("v9");
+        expect(texts(".compare-summary .compare-badge")).toEqual(["+ 1 added", "− 1 removed"]);
+        expect(texts(".compare-lines tbody tr")).toEqual(["4 unchanged lines", "55e", "66f", "77g", "8−h", "8+x <y>"]);
+    });
+
+    it("compares the two newest versions of the AIND pipeline, and no others", async () => {
+        await openPage("?view=params&tab=compare&what=pipeline");
+        // One commit has one entry, as 1.5.3 and v1.5.3 do, and 1.10 comes after 1.5.
+        expect(texts("#compare-from option")).toEqual(["1.10.0+bbbbbbb", "1.5.3", "1.4.0"]);
+        expect(runs().querySelector("#compare-from").value).toBe("1.5.3");
+        expect(texts("#compare-about dd")[0]).toBe("3 jobs in the queue use this version.");
+        expect(texts(".compare-summary strong")).toEqual(["2 commits, 2 files changed"]);
+        expect(resultRows()).toEqual([
+            ["1234567", "Fix <it>"],
+            ["main.nf", "+3 −1", "~ changed"],
+            ["new.nf", "+9 −0", "+ added"],
+        ]);
+        // One comparison, not one for every pair.
+        expect(fetch.mock.calls.filter(([url]) => String(url).includes("/compare/"))).toHaveLength(1);
+    });
+
+    it.each([
+        ["1.4.0", "1.4.0 came before 1.5.3. Swap the two to see what changed."],
+        ["1.10.0+bbbbbbb", "GitHub allows only so many of these requests an hour, and they are used up for now."],
+    ])("explains a comparison of 1.5.3 with %s that GitHub shows nothing for", async (to, expected) => {
+        const respond = fetch.getMockImplementation();
+        fetch.mockImplementation(async (url) =>
+            String(url).endsWith(MAIN_SHA) ? new Response(null, { status: 403 }) : respond(url)
+        );
+        await openPage(`?view=params&tab=compare&what=pipeline&from=1.5.3&to=${encodeURIComponent(to)}`);
+        expect(texts(".compare-note")[0]).toBe(expected);
+        expect(runs().querySelector(".compare-note a").href).toContain("/compare/1.5.3...");
+    });
+
+    it("says when the lists or a file cannot be loaded", async () => {
+        const respond = fetch.getMockImplementation();
+        fetch.mockImplementation(async (url) =>
+            /lupin-3|001697/.test(url) ? new Response(null, { status: 503 }) : respond(url)
+        );
+        await openPage("?view=params&tab=compare");
+        expect(texts(".compare-note")[0]).toContain("lupin-3.json (HTTP 503)");
+        expect(runs().querySelector("#compare-download").disabled).toBe(true);
+        await openPage("?view=params&tab=compare&what=pipeline");
+        expect(texts(".compare-note")[0]).toContain("Could not load the pipeline versions.");
+    });
+});
+
+describe("comparing", () => {
+    it("takes a list as one value, and an empty object as a value", () => {
+        const rows = compareParams({ a: { list: [1, 2], none: {} } }, { a: { list: [1, 3], none: {} } });
+        expect(rows.map(({ path, change }) => [path, change])).toEqual([
+            ["a.list", "changed"],
+            ["a.none", "same"],
+        ]);
+    });
+
+    it("keeps the lines after an inserted one unchanged", () => {
+        const lines = compareLines("a\nb\nc\n", "a\nnew\nb\nc\n");
+        expect(lines.map(({ change, from, to }) => [change, from, to])).toEqual([
+            ["same", 1, 1],
+            ["added", null, 2],
+            ["same", 2, 3],
+            ["same", 3, 4],
+        ]);
+    });
+
+    const choice = (id, inUse = false) => ({ id, names: [id], inUse });
+    it.each([
+        ["the first two in use", [choice("a", true), choice("b", true), choice("c")], {}, ["a", "b"]],
+        ["the newest two", [choice("3", true), choice("2"), choice("1")], {}, ["2", "3"]],
+        ["the pair asked for", [choice("3"), choice("2"), choice("1")], { from: "1", to: "3" }, ["1", "3"]],
+        ["another than From", [choice("3"), choice("2"), choice("1")], { from: "3" }, ["3", "2"]],
+        ["known names only", [choice("3"), choice("2")], { from: "nope", to: "nope" }, ["2", "3"]],
+    ])("chooses %s", (_label, choices, asked, expected) => {
+        const pair = chooseComparedPair(choices, asked);
+        expect([pair.from.id, pair.to.id]).toEqual(expected);
+    });
+});
