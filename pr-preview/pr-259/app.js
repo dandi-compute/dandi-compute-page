@@ -7177,9 +7177,11 @@ function curationScriptValues(run = null) {
 
 // Python script that opens one of a job's analyzers in the SpikeInterface
 // GUI with the curation panel on. The DANDI copy is read-only, so the GUI's
-// "Save curation" button writes (and a re-run resumes from) a local JSON file
-// in the spikeinterface curation format. JSON string literals are valid
-// Python string literals, so JSON.stringify quotes every interpolated value.
+// "Save" button writes (and a re-run resumes from) a local JSON file in the
+// spikeinterface curation format. JSON string literals are valid Python string
+// literals, so JSON.stringify quotes every interpolated value.
+// spikeinterface-gui 0.15.1 cannot open the archived jobs without a curation_dict,
+// nor with one that lacks label_definitions.
 const pyString = (value) => JSON.stringify(String(value));
 
 // The ANALYZERS dict and RECORDING choice shared by the curation and export
@@ -7209,7 +7211,7 @@ from spikeinterface_gui import run_mainwindow
 # Postprocessed recordings of this job (DANDI Zarr asset IDs on the public S3 bucket)
 ${curationAnalyzerLines(analyzers)}
 
-# The DANDI copy is read-only: "Save curation" writes to (and a re-run resumes from) this file.
+# The DANDI copy is read-only: "Save" writes to (and a re-run resumes from) this file.
 CURATION_FILE = Path(f"${jobLabel}_{RECORDING}_curation.json")
 
 analyzer = si.load_sorting_analyzer(ANALYZERS[RECORDING], load_extensions=False)
@@ -7220,6 +7222,7 @@ else:
     curation = {
         "format_version": "2",
         "unit_ids": analyzer.unit_ids.tolist(),
+        "label_definitions": {"quality": {"label_options": ["good", "noise", "MUA"], "exclusive": True}},
         "manual_labels": [],
         "merges": [],
         "splits": [],
@@ -7458,7 +7461,7 @@ function renderCurationPage(run = null, fallback = null) {
               ]),
         `Install <a href="${e(SPIKEINTERFACE_GUI_URL)}" target="_blank" rel="noopener">SpikeInterface GUI</a> with S3 support: <code>${e(SPIKEINTERFACE_GUI_INSTALL)}</code>.`,
         `Copy the curation script, save it (e.g.&nbsp;<code>curate.py</code>) and run it with Python. Loading the analyzer's extensions takes a minute or two over the network.`,
-        `Label, merge, split or remove units in the curation panel (new to it? watch the <a href="${e(SPIKEINTERFACE_GUI_TUTORIAL_URL)}" target="_blank" rel="noopener">SpikeInterface GUI video tutorial</a>), then click <strong>Save curation</strong>. The archive copy is read-only, so the curation is saved to a local JSON file in the SpikeInterface curation format; re-running the script resumes from it. The traces view is disabled because the postprocessed output does not include the recording.`,
+        `Label, merge, split or remove units in the curation panel (new to it? watch the <a href="${e(SPIKEINTERFACE_GUI_TUTORIAL_URL)}" target="_blank" rel="noopener">SpikeInterface GUI video tutorial</a>), then click <strong>Save</strong>. The archive copy is read-only, so the curation is saved to a local JSON file in the SpikeInterface curation format; re-running the script resumes from it. The traces view is disabled because the postprocessed output does not include the recording.`,
         `To share the curation, install the export tools (<code>${e(CURATION_EXPORT_INSTALL)}</code>) and run the export script (e.g.&nbsp;<code>export_curation.py</code>) next to the curation JSON. It applies the curation and writes the curated units to a standalone NWB file in <code>curated/</code>: labels in a <code>quality</code> column, merged and split units flagged, the curation JSON in the file's notes, and the session and subject metadata copied from the job's source asset.`,
         `Anyone can then upload the curated file to any Dandiset they own by following <a href="${e(DANDI_UPLOAD_DOCS_URL)}" target="_blank" rel="noopener">DANDI's upload instructions</a>.`,
     ];
