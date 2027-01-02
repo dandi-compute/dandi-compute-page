@@ -7237,7 +7237,7 @@ def save_curation(curation_data):
 
 run_mainwindow(
     analyzer,
-    mode="desktop",  # or "web" (pip install "spikeinterface-gui[web]") to curate in a browser tab
+    mode="desktop",  # or "web" (pip install "spikeinterface-gui[web]" "panel<1.12") to curate in a browser tab
     curation=True,
     curation_dict=curation,
     curation_callback=save_curation,
@@ -7246,13 +7246,13 @@ run_mainwindow(
 `;
 }
 
-const CURATION_EXPORT_INSTALL = "pip install neuroconv remfile";
+const CURATION_EXPORT_INSTALL = 'pip install "neuroconv[ecephys-minimal]" remfile';
 const DANDI_UPLOAD_DOCS_URL = "https://docs.dandiarchive.org/user-guide-sharing/uploading-data/";
 
 // Python script that applies a saved curation to the job's analyzer and writes
 // the curated units to a standalone NWB file (the curation JSON is embedded in
 // its notes), ready for anyone to upload to a Dandiset they own. Verified
-// against spikeinterface 0.105 / neuroconv 0.10 / dandi 0.80: the analyzer has
+// against spikeinterface 0.106 / neuroconv 0.11 / dandi 0.80: the analyzer has
 // no recording, so neuroconv gets a data-less stand-in carrying the analyzer's
 // channel metadata for the electrodes table; template_metrics saved by older
 // spikeinterface versions can't be carried through merges/splits, so they are
@@ -7297,7 +7297,9 @@ for extension in ("random_spikes", "noise_levels", "templates", "quality_metrics
 # output), so merged units must share most of their channels; lower SPARSITY_OVERLAP to relax this.
 SPARSITY_OVERLAP = 0.75
 curated = apply_curation(analyzer, curation, sparsity_overlap=SPARSITY_OVERLAP)
-curated.compute("template_metrics")  # recomputed from the curated templates
+# Recomputed from the curated templates. A curation that only labels units leaves the analyzer
+# on the read-only DANDI copy, so the result stays in memory.
+curated.compute("template_metrics", save=False)
 
 # The analyzer has no recording attached; the NWB electrodes table only needs its channel
 # metadata, so give the writer a data-less stand-in recording that carries it.
@@ -7461,7 +7463,7 @@ function renderCurationPage(run = null, fallback = null) {
               ]),
         `Install <a href="${e(SPIKEINTERFACE_GUI_URL)}" target="_blank" rel="noopener">SpikeInterface GUI</a> with S3 support: <code>${e(SPIKEINTERFACE_GUI_INSTALL)}</code>.`,
         `Copy the curation script, save it (e.g.&nbsp;<code>curate.py</code>) and run it with Python. Loading the analyzer's extensions takes a minute or two over the network.`,
-        `Label, merge, split or remove units in the curation panel (new to it? watch the <a href="${e(SPIKEINTERFACE_GUI_TUTORIAL_URL)}" target="_blank" rel="noopener">SpikeInterface GUI video tutorial</a>), then click <strong>Save</strong>. The archive copy is read-only, so the curation is saved to a local JSON file in the SpikeInterface curation format; re-running the script resumes from it. The traces view is disabled because the postprocessed output does not include the recording.`,
+        `Label, merge or remove units in the unit list, and split them in the spike amplitude panel (new to it? watch the <a href="${e(SPIKEINTERFACE_GUI_TUTORIAL_URL)}" target="_blank" rel="noopener">SpikeInterface GUI video tutorial</a>), then click <strong>Save</strong> in the curation panel. The archive copy is read-only, so the curation is saved to a local JSON file in the SpikeInterface curation format; re-running the script resumes from it. The traces view is disabled because the postprocessed output does not include the recording.`,
         `To share the curation, install the export tools (<code>${e(CURATION_EXPORT_INSTALL)}</code>) and run the export script (e.g.&nbsp;<code>export_curation.py</code>) next to the curation JSON. It applies the curation and writes the curated units to a standalone NWB file in <code>curated/</code>: labels in a <code>quality</code> column, merged and split units flagged, the curation JSON in the file's notes, and the session and subject metadata copied from the job's source asset.`,
         `Anyone can then upload the curated file to any Dandiset they own by following <a href="${e(DANDI_UPLOAD_DOCS_URL)}" target="_blank" rel="noopener">DANDI's upload instructions</a>.`,
     ];
@@ -7723,10 +7725,13 @@ async function resolvePipelineCompareRef(version) {
                 const resp = await cachedFetch(`${PIPELINE_API_BASE}/commits/${encodeURIComponent(ref)}`, {
                     headers: { Accept: "application/vnd.github+json" },
                 });
+                // Only an answer that there is no such commit is final.
+                if (!resp.ok && ![404, 422].includes(resp.status)) _pipelineCompareRefCache.delete(ref);
                 if (!resp.ok) return null;
                 const data = await resp.json();
                 return typeof data?.sha === "string" && data.sha ? data.sha : null;
             } catch {
+                _pipelineCompareRefCache.delete(ref);
                 return null;
             }
         })();
@@ -8216,7 +8221,10 @@ async function initCompareTab(container) {
         } catch (err) {
             if (current === generation) showResult(renderCompareNote(err?.message ?? "Could not compare the two."));
         }
-        container.closest(".params-panel")?.toggleAttribute("data-failed", result === null);
+        // Without the sets in use, the list still works but starts from another pair.
+        const isListComplete = kind !== "params" || choices.some((choice) => choice.inUse);
+        const isLoaded = result !== null && result.kind !== "error" && isListComplete;
+        container.closest(".params-panel")?.toggleAttribute("data-failed", !isLoaded);
     }
 
     function choose(from, to) {
@@ -9250,7 +9258,7 @@ function renderParamsInUse(pipelines) {
                 `<section class="params-pipeline"><header class="params-pipeline-header"><h3>${e(pipelineDisplayName(pipeline))}</h3>${count}</header>${content}</section>`;
             if (sets === null) return group(`<p class="landing-note">Its sets could not be loaded.</p>`);
             if (sets.length === 0) return group(`<p class="landing-note">No sets in use yet.</p>`);
-            const hasSorters = sets.some((set) => set.sorter !== null);
+            const hasSorters = sets.some((set) => set.sorter);
             const rows = sets
                 .map((set) => {
                     const name = set.sourceUrl
@@ -9343,11 +9351,13 @@ async function loadParamsInUse() {
     );
 }
 
-// The spike sorter a params file selects, or null for one that sorts no spikes.
+// The spike sorter a params file selects, null for one that sorts no spikes, or
+// undefined when the file could not be loaded.
 async function fetchSpikeSorter(path) {
     const params = await cachedFetch(codeRepoRawUrl(path))
-        .then((resp) => (resp.ok ? resp.json() : null))
-        .catch(() => null);
+        .then((resp) => (resp.ok ? resp.json() : undefined))
+        .catch(() => undefined);
+    if (params === undefined) return undefined;
     if (!params?.spikesorting) return null;
     // Without a sorter of its own, a file leaves the choice to the pipeline, which runs Kilosort 4.
     const sorter = params.spikesorting.sorter ?? "kilosort4";
@@ -9358,7 +9368,7 @@ async function initParamsOverview(container) {
     container.innerHTML = renderParamsOverview();
     const pipelines = await loadParamsInUse().catch(() => null);
     container.querySelector("#params-in-use").innerHTML = renderParamsInUse(pipelines);
-    return pipelines !== null && pipelines.every(({ sets }) => sets !== null);
+    return pipelines?.every(({ sets }) => sets?.every(({ sorter }) => sorter !== undefined)) ?? false;
 }
 
 async function loadParamsPage() {
@@ -9877,22 +9887,23 @@ async function initParamsEditor(container) {
     }
     _paramsSchema = await schemaResp.json();
 
+    let hasPipelineDefaults = true;
     try {
         const defResp = await cachedFetch(PARAMS_PLACEHOLDER_URL);
-        if (defResp.ok) {
-            const text = stripTrailingCommas(await defResp.text());
-            _paramsDefaultValues = JSON.parse(text);
-        } else {
-            _paramsDefaultValues = paramsBuildDefaults(_paramsSchema);
-        }
+        if (!defResp.ok) throw new Error(`HTTP ${defResp.status}`);
+        _paramsDefaultValues = JSON.parse(stripTrailingCommas(await defResp.text()));
     } catch {
+        hasPipelineDefaults = false;
         _paramsDefaultValues = paramsBuildDefaults(_paramsSchema);
     }
 
     _paramsCurrentValues = JSON.parse(JSON.stringify(_paramsDefaultValues));
 
     if (!container.isConnected) return;
-    container.innerHTML = renderParamsEditorShell();
+    const warning = hasPipelineDefaults
+        ? ""
+        : `<p class="params-defaults-warning" role="alert">The pipeline's default values could not be loaded, so the form starts from those of its schema, which differ. Reload the page to try again.</p>`;
+    container.innerHTML = warning + renderParamsEditorShell();
     initParamsEditorUI();
 }
 

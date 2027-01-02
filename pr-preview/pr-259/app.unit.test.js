@@ -2119,7 +2119,9 @@ describe("curation page", () => {
         expect(script).toContain('nwb_path = OUTPUT_DIR / f"job-26070830b5ff_{RECORDING}_curated.nwb"');
         expect(script).not.toContain("001697");
         expect(script).toContain("apply_curation(analyzer, curation, sparsity_overlap=SPARSITY_OVERLAP)");
-        expect(script).toContain('curated.compute("template_metrics")');
+        // Without save=False it writes to the analyzer, which is read-only when units are only labeled.
+        expect(script).toContain('curated.compute("template_metrics", save=False)');
+        expect(script).toContain('pip install "neuroconv[ecephys-minimal]" remfile');
         expect(script).toContain("nwbfile.units.resolution = 1 / curated.sampling_frequency");
     });
 
@@ -2215,7 +2217,7 @@ describe("curation page", () => {
         const html = renderCurationPage(makeRun());
         expect(html).toContain("Export the curation to NWB");
         expect(html.indexOf("Curation script")).toBeLessThan(html.indexOf("Export script"));
-        expect(html).toContain("pip install neuroconv remfile");
+        expect(html).toContain("pip install &quot;neuroconv[ecephys-minimal]&quot; remfile");
         expect(html).toContain("upload the curated file to any Dandiset they own");
         expect(html).toContain('href="https://docs.dandiarchive.org/user-guide-sharing/uploading-data/"');
         expect(html).toContain('href="https://www.youtube.com/watch?v=OGlQtxzip-Q&amp;t=3s"');
