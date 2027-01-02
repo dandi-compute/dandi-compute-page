@@ -6035,10 +6035,10 @@ function renderJobCoverageDandisets(pipeline, dandisets) {
         .map((counts) => {
             const percent = coveragePercent(counts.successful, counts.qualifying);
             const href = `?${new URLSearchParams({ view: "dashboard", dandiset: counts.dandiset_id, pipeline })}`;
-            return `<tr><td><a class="squeue-source" href="${e(href)}">${e(counts.dandiset_id)}</a></td><td class="squeue-num">${counts.successful.toLocaleString("en-US")}</td><td class="squeue-num">${counts.qualifying.toLocaleString("en-US")}</td><td class="squeue-num">${percent === null ? "—" : `${percent}%`}</td><td>${renderCoverageBar(percent, "done")}</td></tr>`;
+            return `<tr><td><a class="squeue-source" href="${e(href)}">${e(counts.dandiset_id)}</a></td><td class="squeue-num">${counts.successful.toLocaleString("en-US")}</td><td class="squeue-num">${counts.qualifying.toLocaleString("en-US")}</td><td class="squeue-num">${percent === null ? "—" : `${percent}%`}</td><td class="job-coverage-bar" aria-hidden="true">${renderCoverageBar(percent, "done")}</td></tr>`;
         })
         .join("");
-    const table = `<div class="job-coverage-scroll" tabindex="0"><table class="squeue-table"><thead><tr><th scope="col">Dandiset</th><th scope="col" class="squeue-num">Done</th><th scope="col" class="squeue-num">Qualifying</th><th scope="col" class="squeue-num">Share</th><th scope="col"></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    const table = `<div class="job-coverage-scroll" tabindex="0" role="region" aria-label="${e(`${pipeline} Dandisets`)}"><table class="squeue-table"><thead><tr><th scope="col">Dandiset</th><th scope="col" class="squeue-num">Done</th><th scope="col" class="squeue-num">Qualifying</th><th scope="col" class="squeue-num">Share</th><th class="job-coverage-bar" aria-hidden="true"></th></tr></thead><tbody>${rows}</tbody></table></div>`;
     return table;
 }
 
@@ -6062,7 +6062,7 @@ function renderPipelineJobCoverage({ pipeline, data, error }, now) {
         <strong>${e(name)}</strong>
         ${renderCoverageBar(percent, "done")}
         <span class="job-coverage-share">${percent === null ? "—" : `${percent}%`}</span>
-        <span class="job-coverage-count">${successful.toLocaleString("en-US")} of ${qualifying.toLocaleString("en-US")} assets done</span>
+        <span class="job-coverage-count">${successful.toLocaleString("en-US")} of ${qualifying.toLocaleString("en-US")} qualifying assets done</span>
         <span class="${stale ? "job-coverage-stale" : "squeue-head"}" title="${e(data.generated_at ?? "")}">${stale ? "⚠️ " : ""}${e(counted)}</span>
         ${error ? `<span class="squeue-refresh-failed" title="${e(error)}">refresh failed</span>` : ""}
     </summary>
@@ -6092,18 +6092,34 @@ function createJobCoverageView() {
 
     function draw() {
         if (!element) return;
-        const open = new Set([...element.querySelectorAll("details[open]")].map((d) => d.dataset.pipeline));
+        const opened = new Map(
+            [...element.querySelectorAll("details[open]")].map((details) => [
+                details.dataset.pipeline,
+                details.querySelector(".job-coverage-scroll").scrollTop,
+            ])
+        );
         element.innerHTML = renderJobCoverage(pipelines);
-        for (const details of element.querySelectorAll("details")) details.open = open.has(details.dataset.pipeline);
+        for (const details of element.querySelectorAll("details")) {
+            if (!opened.has(details.dataset.pipeline)) continue;
+            details.open = true;
+            details.querySelector(".job-coverage-scroll").scrollTop = opened.get(details.dataset.pipeline);
+        }
     }
 
     async function load() {
         const loaded = await fetchJobCoverage();
         // A failed refresh keeps the figures last loaded.
-        pipelines = loaded.map((state, i) =>
-            state.error && pipelines?.[i].data ? { ...pipelines[i], error: state.error } : state
-        );
+        pipelines = loaded.map((state, i) => {
+            const last = pipelines?.[i];
+            if (state.data || !last?.data) return state;
+            return { ...last, error: state.error ?? `${state.pipeline}.json is missing.` };
+        });
         draw();
+    }
+
+    // The timer skips a hidden tab, so the age shown is out of date when it returns.
+    function loadIfVisible() {
+        if (document.visibilityState !== "hidden") load();
     }
 
     function init({ container }) {
@@ -6115,9 +6131,8 @@ function createJobCoverageView() {
         container.replaceChildren(element);
         draw();
         if (timer === null) {
-            timer = setInterval(() => {
-                if (document.visibilityState !== "hidden") load();
-            }, JOB_COVERAGE_POLL_INTERVAL_MS);
+            timer = setInterval(loadIfVisible, JOB_COVERAGE_POLL_INTERVAL_MS);
+            document.addEventListener("visibilitychange", loadIfVisible);
         }
         return load();
     }
@@ -6125,6 +6140,7 @@ function createJobCoverageView() {
     function stop() {
         if (timer !== null) clearInterval(timer);
         timer = null;
+        document.removeEventListener("visibilitychange", loadIfVisible);
         element = null;
         pipelines = undefined;
     }
